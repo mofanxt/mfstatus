@@ -95,7 +95,7 @@ func (s *Server) frontOverview(w http.ResponseWriter, r *http.Request) {
 			v.TxBytes = 0
 			latest = &v
 		}
-		nodes = append(nodes, map[string]any{"id": n.ID, "name": n.Name, "group": group, "online": n.Online, "country": country, "latest": latest, "disk": disk.Percent, "storage": disk, "platform": platformLabel(n.Host.System), "arch": n.Host.Arch, "cores": n.Host.Cores, "report_family": n.Host.ReportFamily, "last_seen_ms": n.LastSeenMS, "cpu_mode": n.CPUMode})
+		nodes = append(nodes, map[string]any{"id": n.ID, "name": n.Name, "group": group, "online": n.Online, "country": country, "latest": latest, "disk": disk.Percent, "storage": disk, "platform": platformLabel(n.Host.System), "arch": n.Host.Arch, "cores": n.Host.Cores, "report_family": n.Host.ReportFamily, "last_seen_ms": n.LastSeenMS, "cpu_mode": n.CPUMode, "aggregations": n.Aggregations})
 	}
 	targets, probes, err := s.frontNetwork(ctx, set)
 	if err != nil {

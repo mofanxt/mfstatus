@@ -133,7 +133,7 @@ func (s *Server) routes() http.Handler {
 	m.HandleFunc("GET /assets/{file}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")
 		switch name {
-		case "app.js", "front.js", "monitor.js", "front.css", "login.js", "quality.js", "resource-cards.js", "node-network.js", "theme.js", "land.json", "country.js", "charts.js", "chart-readout.js", "forms.js", "style.css", "favicon.png":
+		case "app.js", "front.js", "monitor.js", "front.css", "login.js", "quality.js", "resource-cards.js", "resource-stats.js", "node-network.js", "theme.js", "land.json", "country.js", "charts.js", "chart-readout.js", "forms.js", "style.css", "favicon.png":
 			http.ServeFileFS(w, r, static, name)
 		default:
 			http.NotFound(w, r)
@@ -467,14 +467,15 @@ func (s *Server) rotateToken(w http.ResponseWriter, r *http.Request) {
 }
 
 type settingsUpdate struct {
-	CPU         *int     `json:"cpu_sample_seconds"`
-	System      *int     `json:"system_sample_seconds"`
-	Batch       *int     `json:"task_batch"`
-	Concurrency *int     `json:"probe_concurrency"`
-	IDs         []string `json:"ids"`
-	Report      *int     `json:"report_seconds"`
-	Poll        *int     `json:"poll_seconds"`
-	CPUMode     *string  `json:"cpu_mode"`
+	Aggregations map[string]model.Aggregation `json:"aggregations"`
+	CPU          *int                         `json:"cpu_sample_seconds"`
+	System       *int                         `json:"system_sample_seconds"`
+	Batch        *int                         `json:"task_batch"`
+	Concurrency  *int                         `json:"probe_concurrency"`
+	IDs          []string                     `json:"ids"`
+	Report       *int                         `json:"report_seconds"`
+	Poll         *int                         `json:"poll_seconds"`
+	CPUMode      *string                      `json:"cpu_mode"`
 }
 
 func (s *Server) batchSettings(w http.ResponseWriter, r *http.Request) {
@@ -487,7 +488,7 @@ func (s *Server) batchSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *store) updateSettings(ctx context.Context, form settingsUpdate) (int, error) {
-	if len(form.IDs) == 0 || len(form.IDs) > 256 || (form.Report == nil && form.Poll == nil && form.CPUMode == nil && form.CPU == nil && form.System == nil && form.Batch == nil && form.Concurrency == nil) {
+	if len(form.IDs) == 0 || len(form.IDs) > 256 || (len(form.Aggregations) == 0 && form.Report == nil && form.Poll == nil && form.CPUMode == nil && form.CPU == nil && form.System == nil && form.Batch == nil && form.Concurrency == nil) {
 		return 0, invalid("须选择节点并填写至少一项设置")
 	}
 	if form.CPUMode != nil && *form.CPUMode != model.CPUModePeak && *form.CPUMode != model.CPUModeAverage {
@@ -532,7 +533,22 @@ func (s *store) updateSettings(ctx context.Context, form settingsUpdate) (int, e
 			}
 		}
 		if form.CPUMode != nil {
+			if *form.CPUMode != model.CPUModeAverage && *form.CPUMode != model.CPUModePeak {
+				return 0, invalid("CPU 上报方式无效")
+			}
 			p.CPUMode = *form.CPUMode
+			if p.Aggregations == nil {
+				p.Aggregations = model.DefaultAggregations()
+			}
+			p.Aggregations["cpu"] = model.Aggregation{Peak: p.CPUMode == model.CPUModePeak, Average: p.CPUMode == model.CPUModeAverage}
+		}
+		if len(form.Aggregations) > 0 {
+			if p.Aggregations == nil {
+				p.Aggregations = model.DefaultAggregations()
+			}
+			for k, v := range form.Aggregations {
+				p.Aggregations[k] = v
+			}
 		}
 		if err = normalizeNode(&p); err != nil {
 			return 0, err

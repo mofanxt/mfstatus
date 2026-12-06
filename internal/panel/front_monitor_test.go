@@ -24,6 +24,7 @@ func TestMigrateHistoricalDiskFromV2(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := now.Add(-time.Minute).UnixMilli()
+	dropWindowColumnsForTest(t, s)
 	_, err = s.db.Exec("DROP TABLE admin_sessions; ALTER TABLE samples DROP COLUMN disk_percent; ALTER TABLE samples DROP COLUMN root_percent; PRAGMA user_version=2;")
 	if err != nil {
 		t.Fatal(err)

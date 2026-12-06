@@ -1,0 +1,55 @@
+import {h} from "./forms.js";
+
+export const groups=[["cpu","CPU"],["bandwidth","网络带宽"],["memory","内存"],["swap","Swap"],["storage","磁盘使用率"],["disk_io","磁盘读写"],["load","系统负载"],["tcp","TCP 连接数"],["temperature","温度"]];
+const fieldGroup={cpu:"cpu",rx_bps:"bandwidth",tx_bps:"bandwidth",mem:"memory",swap:"swap",disk_percent:"storage",root_percent:"storage",disk_read_bps:"disk_io",disk_write_bps:"disk_io",load1:"load",load5:"load",load15:"load",tcp:"tcp",tcp_established:"tcp",temp_c:"temperature"};
+const modes=[["peak","峰值"],["average","平均"]];
+export const choice=(policy,group)=>policy?.[group]??{peak:true,average:true};
+export function readings(s,key,policy){
+ const enabled=choice(policy,fieldGroup[key]);
+ if(!enabled.peak&&!enabled.average)return [];
+ if(s && s.stats_version!==1 && key!=="cpu")return [["legacy","旧采样",s[key]]];
+ const v=key==="cpu"?{peak:s?.cpu_peak,average:s?.cpu_avg}:s?.stats?.[key];
+ return modes.filter(([mode])=>enabled[mode]&&(!s||s.stats_version===1||!v||!Number.isFinite(v.peak)&&!Number.isFinite(v.average)||Number.isFinite(v[mode]))).map(([mode,name])=>[mode,name,v?.[mode]]);
+}
+export function primary(s,key,policy){return readings(s,key,policy).map(x=>x[2]).find(Number.isFinite)??null}
+export function readingRows(rows,format){
+ return h("span",{class:"window-readings"},rows.length?rows.map(([mode,name,v])=>h("span",{"data-stat":mode},h("small",{},name),h("strong",{},Number.isFinite(v)?format(v):"—"))):h("small",{class:"stat-off"},"未启用"));
+}
+export const pair=(s,key,format,policy)=>readingRows(readings(s,key,policy),format);
+export function totalRows(nodes,key,mean=false){
+ const source=nodes.flatMap(n=>readings(n.latest,key,n.aggregations)),rows=[];
+ for(const [mode,name] of [...modes,["legacy","旧采样"]]){
+  const values=source.filter(x=>x[0]===mode&&Number.isFinite(x[2])).map(x=>x[2]);
+  if(values.length)rows.push([mode,name,values.reduce((a,b)=>a+b,0)/(mean?values.length:1)]);
+ }
+ return rows.length?rows:[["missing","读数",nodes.length?null:0]];
+}
+
+// 历史始终按当时已上报的字段绘制。后来更改配置不会隐藏既有曲线。
+export function resourceChart(dataset,keys){
+ const points=dataset.points.map(p=>({at_ms:p.at_ms})),series=[];
+ for(const [key,label,color] of keys){
+  const add=(field,text,kind,get)=>{
+   let seen=false;
+   dataset.points.forEach((p,i)=>{const v=get(p);if(Number.isFinite(v)){points[i][field]=v;seen=true}});
+   if(seen)series.push({key:field,label:text,color,fill:kind==="peak",dash:kind==="average"?[5,3]:kind==="legacy"?[2,3]:null});
+  };
+  if(key==="cpu_peak"||key==="cpu_avg"){add(key,label,key==="cpu_peak"?"peak":"average",p=>p[key]);continue}
+  add(key+"_peak",label+" 峰值","peak",p=>p.stats?.[key]?.peak);
+  add(key+"_avg",label+" 平均","average",p=>p.stats?.[key]?.average);
+  add(key,label+" 旧采样","legacy",p=>p.stats_version!==1?p[key]:null);
+ }
+ return [{...dataset,points},series];
+}
+
+export function aggregationFields(policy,batch=false){
+ const rows=groups.map(([key,label])=>{
+  const flags=choice(policy,key);
+  const checkbox=(mode,text)=>h("label",{},h("input",{type:"checkbox",name:"stat_"+key+"_"+mode,checked:flags[mode],disabled:batch,"aria-label":label+" "+text}),text);
+  const peak=checkbox("peak","峰值"),average=checkbox("average","平均值");
+  const apply=batch?h("label",{},h("input",{type:"checkbox",name:"apply_"+key,"aria-label":"修改 "+label,onchange:e=>{peak.firstChild.disabled=average.firstChild.disabled=!e.target.checked}}),label):h("span",{},label);
+  return h("div",{class:"stat-choice"},apply,peak,average);
+ });
+ return h("fieldset",{class:"stat-settings"},h("legend",{},"每个上报窗口的指标"),h("p",{class:"note"},batch?"勾选要修改的指标组。其余节点设置保持原值。":"每组可分别上报峰值和平均值。两项都取消会停止上报该组的窗口统计，已存历史保留。"),rows);
+}
+export const aggregationValues=(form,batch=false)=>Object.fromEntries(groups.filter(([key])=>!batch||form.has("apply_"+key)).map(([key])=>[key,{peak:form.has("stat_"+key+"_peak"),average:form.has("stat_"+key+"_average")}]));

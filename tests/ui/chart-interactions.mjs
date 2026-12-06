@@ -73,7 +73,7 @@ async function verify(panel,reading,ds,transform=x=>x){
   const legend=await panel.locator(".chart-legend li").allTextContents();assert.deepEqual(reading.values.map(([k,label])=>label),legend);
   const keys=(await panel.locator("canvas").getAttribute("data-series")).split(",");
   assert.deepEqual(reading.values.map(x=>x[0]),keys);
-  for(const [key,,v] of reading.values){verifyNumber(transform(key),v,row[key]);results.checkedValues++}
+  for(const [key,,v] of reading.values){const m=!["cpu_peak","cpu_avg"].includes(key)&&key.match(/^(.*)_(peak|avg)$/);const field=m?m[1]:key,raw=m?row.stats?.[field]?.[m[2]==="avg"?"average":"peak"]:row.stats_version===1&&["mem","swap","disk_percent","root_percent","rx_bps","tx_bps","disk_read_bps","disk_write_bps","load1","load5","load15","tcp","tcp_established","temp_c"].includes(key)?null:row[key];verifyNumber(transform(field),v,raw);results.checkedValues++}
   const tip=await panel.locator(".chart-tip:not([hidden])").boundingBox(),bounds=await panel.boundingBox();
   assert(tip.x>=bounds.x-1&&tip.x+tip.width<=bounds.x+bounds.width+1&&tip.y>=bounds.y-1&&tip.y+tip.height<=bounds.y+bounds.height+1,"读数提示超出卡片");
 }

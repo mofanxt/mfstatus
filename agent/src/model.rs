@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -8,9 +9,34 @@ pub enum CpuMode {
     Average,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct Choice {
+    pub peak: bool,
+    pub average: bool,
+}
+impl Choice {
+    pub const BOTH: Self = Self {
+        peak: true,
+        average: true,
+    };
+    pub fn enabled(self) -> bool {
+        self.peak || self.average
+    }
+}
+
+#[derive(Clone, Default, Serialize)]
+pub struct WindowStat {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub average: Option<f64>,
+    pub covered_ms: u64,
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct Policy {
+    pub aggregations: Option<BTreeMap<String, Choice>>,
     pub version: i64,
     pub report_seconds: u64,
     pub poll_seconds: u64,
@@ -30,6 +56,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             version: 0,
+            aggregations: None,
             report_seconds: 30,
             poll_seconds: 60,
             cpu_sample_seconds: 1,
@@ -43,6 +70,33 @@ impl Default for Policy {
     }
 }
 
+impl Policy {
+    pub fn choice(&self, group: &str) -> Choice {
+        if let Some(choices) = &self.aggregations {
+            return choices.get(group).copied().unwrap_or(Choice::BOTH);
+        }
+        if group == "cpu" {
+            Choice {
+                peak: self.cpu_mode == CpuMode::Peak,
+                average: self.cpu_mode == CpuMode::Average,
+            }
+        } else {
+            Choice {
+                peak: false,
+                average: false,
+            }
+        }
+    }
+    pub fn system_interval(&self) -> u64 {
+        if self.system_sample_seconds > 0 {
+            self.system_sample_seconds
+        } else if self.aggregations.is_some() {
+            (self.report_seconds / 3).clamp(1, 10)
+        } else {
+            self.report_seconds
+        }
+    }
+}
 #[derive(Clone, Deserialize)]
 pub struct Target {
     pub id: String,
@@ -71,6 +125,10 @@ pub struct Host {
 
 #[derive(Clone, Default, Serialize)]
 pub struct Sample {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats_version: Option<u8>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub stats: BTreeMap<String, WindowStat>,
     pub system_at_ms: u64,
     pub at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -1,5 +1,5 @@
 use crate::VERSION;
-use crate::model::{Host, Interface, Sample, Volume};
+use crate::model::{Host, Interface, Policy, Sample, Volume};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -49,10 +49,53 @@ pub struct Collector {
     selected: Vec<String>,
 }
 
+// 策略只携带布尔开关进入采集线程，避免复制线路任务。
+#[derive(Clone, Copy)]
+pub struct ResourceReads {
+    memory: bool,
+    swap: bool,
+    bandwidth: bool,
+    storage: bool,
+    disk_io: bool,
+    load: bool,
+    tcp: bool,
+    temperature: bool,
+}
+impl ResourceReads {
+    pub fn from_policy(p: &Policy) -> Self {
+        let enabled = |k| p.aggregations.is_none() || p.choice(k).enabled();
+        Self {
+            memory: enabled("memory"),
+            swap: enabled("swap"),
+            bandwidth: enabled("bandwidth"),
+            storage: enabled("storage"),
+            disk_io: enabled("disk_io"),
+            load: enabled("load"),
+            tcp: enabled("tcp"),
+            temperature: enabled("temperature"),
+        }
+    }
+}
+
 impl Collector {
-    pub fn collect(&mut self, stamp: u64, now: Instant, configured: Option<&[String]>) -> Sample {
-        let net = network();
-        let disks = disks();
+    pub fn collect(
+        &mut self,
+        stamp: u64,
+        now: Instant,
+        configured: Option<&[String]>,
+        reads: ResourceReads,
+        reporting: bool,
+    ) -> Sample {
+        let net = if reads.bandwidth || reporting {
+            network()
+        } else {
+            BTreeMap::new()
+        };
+        let disks = if reads.disk_io {
+            disks()
+        } else {
+            BTreeMap::new()
+        };
         let mut selected = configured
             .filter(|items| !items.is_empty())
             .map_or_else(|| default_network(&net), |v| v.to_vec());
@@ -63,24 +106,32 @@ impl Collector {
         selected.sort_unstable();
         let (memory, swap, total) = memory();
         let (load1, load5, load15, uptime) = uptime_and_load();
-        let (tcp, established) = tcp();
+        let (tcp, established) = if reads.tcp { tcp() } else { (None, None) };
         let mut s = Sample {
             at_ms: stamp,
             system_at_ms: stamp,
-            mem: memory,
+            mem: memory.filter(|_| reads.memory),
             mem_total: total,
-            swap,
-            load1,
-            load5,
-            load15,
+            swap: swap.filter(|_| reads.swap),
+            load1: load1.filter(|_| reads.load),
+            load5: load5.filter(|_| reads.load),
+            load15: load15.filter(|_| reads.load),
             uptime,
             tcp,
             tcp_established: established,
-            volumes: volumes(),
-            temp_c: temperature(),
+            volumes: if reads.storage || reporting {
+                volumes()
+            } else {
+                Vec::new()
+            },
+            temp_c: if reads.temperature {
+                temperature()
+            } else {
+                None
+            },
             interfaces: net
                 .iter()
-                .take(64)
+                .take(if reporting { 64 } else { 0 })
                 .map(|(name, c)| Interface {
                     name: name.clone(),
                     rx_counter: c.read,
@@ -93,7 +144,7 @@ impl Collector {
         if let Some((prior, old_net, old_disk)) = self.previous.take() {
             let elapsed = now.saturating_duration_since(prior).as_secs_f64();
             if elapsed > 0.0 {
-                if selected == self.selected {
+                if reads.bandwidth && selected == self.selected {
                     if let Some(delta) = difference(&old_net, &net, selected.iter()) {
                         s.rx_bytes = delta.read;
                         s.tx_bytes = delta.write;
@@ -101,7 +152,9 @@ impl Collector {
                         s.tx_bps = Some(delta.write as f64 / elapsed);
                     }
                 }
-                if let Some(delta) = difference(&old_disk, &disks, disks.keys()) {
+                if old_disk.keys().eq(disks.keys())
+                    && let Some(delta) = difference(&old_disk, &disks, disks.keys())
+                {
                     s.disk_read_bps = Some(delta.read as f64 / elapsed);
                     s.disk_write_bps = Some(delta.write as f64 / elapsed);
                 }
@@ -118,18 +171,16 @@ fn difference<'a>(
     after: &BTreeMap<String, Counters>,
     keys: impl Iterator<Item = &'a String>,
 ) -> Option<Counters> {
-    let mut sum: Option<Counters> = None;
+    let mut change = Counters { read: 0, write: 0 };
+    let mut seen = false;
     for key in keys {
-        if let (Some(a), Some(b)) = (before.get(key), after.get(key)) {
-            if let (Some(r), Some(w)) = (b.read.checked_sub(a.read), b.write.checked_sub(a.write)) {
-                let mut change = sum.unwrap_or(Counters { read: 0, write: 0 });
-                change.read = change.read.saturating_add(r);
-                change.write = change.write.saturating_add(w);
-                sum = Some(change);
-            }
-        }
+        let a = before.get(key)?;
+        let b = after.get(key)?;
+        change.read = change.read.checked_add(b.read.checked_sub(a.read)?)?;
+        change.write = change.write.checked_add(b.write.checked_sub(a.write)?)?;
+        seen = true;
     }
-    sum
+    seen.then_some(change)
 }
 
 fn lines(path: &str, mut each: impl FnMut(&str)) -> bool {
@@ -499,4 +550,28 @@ pub fn location_network() -> Option<String> {
     candidates
         .first()
         .map(|(_, hi)| format!("{}/64", std::net::Ipv6Addr::from(u128::from(*hi) << 64)))
+}
+
+#[cfg(test)]
+mod counter_tests {
+    use super::*;
+    #[test]
+    fn a_reset_or_missing_interface_invalidates_the_rate() {
+        let a = BTreeMap::from([
+            (
+                "x".into(),
+                Counters {
+                    read: 10,
+                    write: 20,
+                },
+            ),
+            ("y".into(), Counters { read: 4, write: 8 }),
+        ]);
+        let mut b = a.clone();
+        b.get_mut("x").unwrap().read = 9;
+        assert!(difference(&a, &b, a.keys()).is_none());
+        b.remove("x");
+        assert!(difference(&a, &b, a.keys()).is_none());
+        assert_eq!(difference(&a, &a, a.keys()).unwrap().read, 0);
+    }
 }

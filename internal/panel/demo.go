@@ -32,7 +32,7 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 	for _, item := range examples {
 		node := model.NodeSettings{Name: item.name, GroupID: &groups[item.group], Enabled: true, CountryOverride: []string{"JP", "HK", "SG", "TW", "CN", "CN", "TW", "TW"}[len(ids)]}
 		if len(ids)%4 == 1 {
-			node.CPUMode = model.CPUModeAverage
+			node.Aggregations = map[string]model.Aggregation{"cpu": {Average: true}}
 		}
 		created, err := s.saveNode(ctx, "", node)
 		if err != nil {
@@ -84,8 +84,21 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 			}
 			if j%4 == 1 {
 				latest.CPUPeak = nil
-			} else {
+			} else if i > 40 {
 				latest.CPUAvg = nil
+			}
+			// 演示数据保留新旧两种格式，便于在相同时间范围内验收图例和缺测。
+			if i <= 40 {
+				latest.StatsVersion = 1
+				latest.Stats = map[string]model.WindowStat{}
+				disk := summarizeVolumes(latest.Volumes)
+				zero, allTCP, estTCP := 0., float64(connected), float64(est)
+				for key, mean := range map[string]*float64{"mem": &mem, "swap": &zero, "rx_bps": &rx, "tx_bps": &txRate, "disk_read_bps": &readRate, "disk_write_bps": &writeRate, "disk_percent": disk.Percent, "root_percent": disk.RootPercent, "load1": &load, "tcp": &allTCP, "tcp_established": &estTCP, "temp_c": latest.TempC} {
+					if mean != nil {
+						high := *mean * 1.05
+						latest.Stats[key] = model.WindowStat{Peak: &high, Average: mean, CoveredMS: 30000}
+					}
+				}
 			}
 			if _, err := saveSample(ctx, tx, node, latest); err != nil {
 				return err

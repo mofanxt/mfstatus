@@ -75,14 +75,16 @@ func openStore(path string, zone *time.Location, metricDays, probeDays int) (*st
 	var upgrade string
 	switch version {
 	case 0:
-		upgrade = schema + migrationV4
+		upgrade = schema + migrationV4 + migrationV5
 	case 1:
-		upgrade = migrationV2 + migrationV3 + migrationV4
+		upgrade = migrationV2 + migrationV3 + migrationV4 + migrationV5
 	case 2:
-		upgrade = migrationV3 + migrationV4
+		upgrade = migrationV3 + migrationV4 + migrationV5
 	case 3:
-		upgrade = migrationV4
+		upgrade = migrationV4 + migrationV5
 	case 4:
+		upgrade = migrationV5
+	case 5:
 	default:
 		db.Close()
 		return nil, fmt.Errorf("不能读取数据库版本 %d", version)

@@ -2,6 +2,7 @@ mod cpu;
 mod model;
 mod runner;
 mod system;
+mod windows;
 
 use reqwest::{Url, redirect::Policy};
 use serde::{Deserialize, Serialize};

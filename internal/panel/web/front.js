@@ -1,3 +1,4 @@
+import {pair,primary,readingRows,totalRows,resourceChart} from "./resource-stats.js";
 import {h,btn,table,cell,showDialog,notice} from "./forms.js";
 import {clearCharts,plot} from "./charts.js";
 import {resourceCards} from "./resource-cards.js";
@@ -14,7 +15,7 @@ let comparedSources=null;
 let data=null,land=[],stable=[],pageAbort=null,range=0,netRange=1,networkMode="nodes",activeNode="",activeTarget="",networkQuery="",netRegion="",refreshing=false,version=0,builtSignature="";
 const hardwareOpen=new Set();
 const cardTargets=new Map(),historyCache=new Map(),sorts=[["default","默认排序"],["name","名称"],["up","在线时间"],["lat","延迟"],["loss","丢包率"],["cpu","CPU 使用率"],["mem","内存使用率"],["disk","硬盘使用率"],["rx","下载速度"],["tx","上传速度"]];
-const current=n=>n.online?n.latest:null, cpu=s=>s?.cpu_peak??s?.cpu_avg, cpuLabel=s=>s?.cpu_peak!=null?"CPU 峰值":s?.cpu_avg!=null?"CPU 平均":"CPU";
+const current=n=>n.online?n.latest:null;
 const stamp=n=>n?new Date(n).toLocaleTimeString("zh-CN",{timeZone:data.timezone,hour12:false}):"—";
 const link=(to,label,cls="button")=>h("a",{href:to,class:cls},label);
 const navNode=(n,tab="")=>"#node/"+encodeURIComponent(n.id)+(tab?"/"+tab:"");
@@ -32,10 +33,11 @@ function platform(n){
  n.platform?h("span",{class:"platform-icon "+(n.platform==="Debian"?"debian":"other-os"),role:"img","aria-label":n.platform,title:n.platform},icon(n.platform==="Debian"?"debian":"linux")):null];
 }
 function point(n){return h("span",{class:"status-dot "+(n.online?"is-online":"is-offline"),role:"img","aria-label":n.online?"在线":"离线",title:n.online?"在线":"离线"})}
-function valueCell(name,label,val,bar,cl="",tip="",sub=""){
- return h("div",{class:"reading "+cl,"data-field":name,title:tip||label},
- h("div",{class:"reading-line"},h("span",{class:"reading-label"},icon(name),h("span",{},label),sub?h("small",{class:"mode-note"},sub):null),h("strong",{class:"reading-value"},val)),
- Number.isFinite(bar)?h("progress",{max:100,value:Math.max(0,Math.min(100,bar)),"aria-label":label}):null);
+function statCell(n,name,label,key,format,cl,bar=false,tip=""){
+ const s=current(n),v=primary(s,key,n.aggregations);
+ return h("div",{class:"reading "+cl,"data-field":name,title:tip||label+" · 最近上报窗口"},
+ h("div",{class:"reading-line"},h("span",{class:"reading-label"},icon(name),label),pair(s,key,format,n.aggregations)),
+ bar&&Number.isFinite(v)?h("progress",{max:100,value:Math.max(0,Math.min(100,v)),"aria-label":label}):null);
 }
 function qualityPair(n){
  const all=targetsFor(n);
@@ -65,13 +67,13 @@ function card(n){
  return h("article",{class:"node-card monitor-card","data-node":n.id,onclick:e=>{if(!e.target.closest("a,button,select,label,summary,details,.quality-strip")&&!window.getSelection()?.toString())open()}},
  h("header",{},h("a",{class:"card-name",href},flag(n.country),h("span",{},n.name),icon("link")),platform(n),point(n),menu),
  h("div",{class:"card-body"},h("div",{class:"card-measures"},
- valueCell("cpu","CPU",percentUnit(cpu(s),2),cpu(s),"cpu",cpuLabel(s)+" · 最近上报窗口",s?.cpu_peak!=null?"峰值":s?.cpu_avg!=null?"平均":""),
- valueCell("mem","内存",percentUnit(s?.mem,2),s?.mem,"mem","内存使用率 · 总计 "+bytes(s?.mem_total)),
- valueCell("disk","硬盘",percentUnit(s?n.disk:null,1),s?n.disk:null,"disk","全部硬盘 · "+bytes(n.storage?.used)+" 已用 / "+bytes(n.storage?.total)+" 总容量"),
- valueCell("swap","Swap",pct(s?.swap),s?.swap,"swap","交换分区使用率")),
+ statCell(n,"cpu","CPU","cpu",v=>percentUnit(v,2),"cpu",true),
+ statCell(n,"mem","内存","mem",v=>percentUnit(v,2),"mem",true,"内存使用率 · 总计 "+bytes(s?.mem_total)),
+ statCell(n,"disk","硬盘","disk_percent",v=>percentUnit(v,1),"disk",true,"全部硬盘 · "+bytes(n.storage?.used)+" 已用 / "+bytes(n.storage?.total)+" 总容量"),
+ statCell(n,"swap","Swap","swap",pct,"swap",true)),
  h("div",{class:"card-io"},
- valueCell("down","下载",unit(readingRate(s?.rx_bps)),null,"in"),valueCell("up","上传",unit(readingRate(s?.tx_bps)),null,"out"),
- valueCell("read","硬盘读",unit(diskRate(s?.disk_read_bps)),null,"secondary"),valueCell("write","硬盘写",unit(diskRate(s?.disk_write_bps)),null,"secondary")),
+ statCell(n,"down","下载","rx_bps",v=>unit(readingRate(v)),"in"),statCell(n,"up","上传","tx_bps",v=>unit(readingRate(v)),"out"),
+ statCell(n,"read","硬盘读","disk_read_bps",v=>unit(diskRate(v)),"secondary"),statCell(n,"write","硬盘写","disk_write_bps",v=>unit(diskRate(v)),"secondary")),
  ui.board==="carriers"?threeNetworks(n):qualityPair(n),
  h("footer",{},h("span",{title:"系统启动以来的运行时间"},icon("clock"),"在线",h("b",{},duration(s?.uptime))),h("span",{title:"最近上报时间"},icon("pulse"),"上报",h("b",{},stamp(n.last_seen_ms))))));
 }
@@ -88,19 +90,16 @@ function map(){
  return h("div",{class:"world"},svg,btn("?",()=>showDialog("节点地区分布",h("p",{},"高亮区域表示有可见节点的国家或地区。节点位置来自 IP 定位或管理员指定，地图只显示地区，不显示服务器地址。")),"map-help",{"aria-label":"地图说明"}));
 }
 function nodeSummary(online){
- const values=(key)=>online.map(n=>key==="cpu"?cpu(n.latest):n.latest?.mem).filter(Number.isFinite);
- const avg=arr=>arr.length?arr.reduce((a,b)=>a+b,0)/arr.length:null;
  return h("section",{class:"summary monitor-summary"},h("h2",{},h("i",{class:"summary-icon"},icon("gauge")),"节点情况"),
  h("div",{class:"summary-items"},[[data.nodes.length,"总节点","server","",""],[online.length,"在线节点","circle","positive","online"],[data.nodes.length-online.length,"离线节点","off","negative","offline"]].map(([v,label,k,c,filter])=>btn([h("strong",{class:c},v),h("small",{},icon(k),label)],()=>{ui.online=filter;render();if(data.nodes.length)main.querySelector(".front-controls")?.scrollIntoView({block:"nearest"})},"summary-count",{"aria-label":"查看"+label,title:"点击查看"+label,"aria-pressed":String(ui.online===filter)}))),
- online.length?h("footer",{title:"在线节点最新读数的算术平均，CPU 按各节点实际的峰值或平均模式上报"},icon("cpu"),"平均负载",h("b",{},"CPU "+pct(avg(values("cpu")))),h("i",{},"·"),h("b",{},"内存 "+pct(avg(values("mem"))))):null);
+ online.length?h("footer",{title:"分别对有对应读数的在线节点取算术平均"},icon("cpu"),"节点均值",h("b",{},"CPU"),readingRows(totalRows(online,"cpu",true),pct),h("b",{},"内存"),readingRows(totalRows(online,"mem",true),pct)):null);
 }
 function trafficSummary(online){
- const sum=k=>{const arr=online.map(n=>n.latest?.[k]).filter(Number.isFinite);return arr.length?arr.reduce((a,b)=>a+b,0):!online.length?0:null};
- const rx=sum("rx_bps"),tx=sum("tx_bps"),max=Math.max(rx||0,tx||0),bits=max*8;
+ const rx=totalRows(online,"rx_bps"),tx=totalRows(online,"tx_bps"),bits=8*Math.max(0,...[...rx,...tx].map(x=>x[2]??0));
  const scale=!online.length?1e9:[1e6,1e7,1e8,1e9,1e10,1e11].find(x=>x>=bits)||Math.max(bits,1e11);
- const boxes=[[rx,"下载","down","in"],[tx,"上传","up","out"]].map(([v,label,k,cls])=>{
-  const gauge=h("div",{class:"speed-scale"},h("progress",{value:(v||0)*8,max:scale,"aria-label":label+"速率"}),h("small",{},scale>=1e9?num(scale/1e9,0)+"G":num(scale/1e6,0)+"M"));
-  return h("div",{title:label+" · 在线节点合计",class:cls},h("div",{class:"speed-head"},icon(k),h("strong",{},unit(readingRate(v)))),gauge);
+ const boxes=[[rx,"下载","down","in"],[tx,"上传","up","out"]].map(([rows,label,k,cls])=>{
+  const gauge=h("div",{class:"speed-scale"},h("progress",{value:8*Math.max(0,...rows.map(x=>x[2]??0)),max:scale,"aria-label":label+"速率"}),h("small",{},scale>=1e9?num(scale/1e9,0)+"G":num(scale/1e6,0)+"M"));
+  return h("div",{title:label+" · 按各在线节点最近窗口分别求和，峰值可发生在不同时间",class:cls},h("div",{class:"speed-head"},icon(k),readingRows(rows,v=>unit(readingRate(v)))),gauge);
  });
  return h("section",{class:"summary monitor-summary net-summary"},h("h2",{},h("i",{class:"summary-icon"},icon("net")),"网络情况"),h("div",{class:"summary-items"},boxes),
  online.length?h("footer",{},icon("pulse"),"实时带宽",h("b",{},online.length+" 个在线节点"),h("i",{},"·"),"更新于 "+stamp(data.now_ms)):null);
@@ -110,7 +109,7 @@ function home(){
  const ns=data.nodes,online=ns.filter(n=>n.online),regions=new Map();for(const n of ns)if(n.country){const c=regions.get(n.country)||[0,0];c[0]++;if(n.online)c[1]++;regions.set(n.country,c)}
  if(!ns.length){main.replaceChildren(h("div",{class:"front-overview empty-overview"},nodeSummary([]),trafficSummary([]),map()),
  h("p",{class:"regions-empty"},icon("globe"),"暂无可展示的地区数据"),h("div",{class:"nodes-empty"},h("strong",{},"暂无节点"),h("p",{},"站长尚未添加或公开节点")));return}
- const metrics=n=>{const s=current(n),lat=combineProbes(probesFor(n,chooseCardTargets(n))),loss=combineProbes(probesFor(n,chooseCardTargets(n,"loss")));return {up:s?.uptime,lat:lat.latency,loss:loss.loss,cpu:cpu(s),mem:s?.mem,disk:s?n.disk:null,rx:s?.rx_bps,tx:s?.tx_bps}[ui.sort]};
+ const metrics=n=>{const s=current(n),lat=combineProbes(probesFor(n,chooseCardTargets(n))),loss=combineProbes(probesFor(n,chooseCardTargets(n,"loss")));return {up:s?.uptime,lat:lat.latency,loss:loss.loss,cpu:primary(s,"cpu",n.aggregations),mem:primary(s,"mem",n.aggregations),disk:primary(s,"disk_percent",n.aggregations),rx:primary(s,"rx_bps",n.aggregations),tx:primary(s,"tx_bps",n.aggregations)}[ui.sort]};
  let all=ns.slice();
  if(ui.sort!=="default"){
   if(ui.live||!stable.length){
@@ -134,7 +133,7 @@ function home(){
  !ui.collapsed?h("div",{class:"control-row sorters"},sorts.map(([k,label])=>chips(label+(ui.sort===k?(ui.direction==="asc"?" ↑":" ↓"):""),()=>setSort(k),ui.sort===k))):null);
  const list=()=>table(ui.board==="carriers"?["节点","分组","状态","电信延迟","联通延迟","移动延迟","运行时间"]:["节点","分组","状态","CPU","内存","硬盘","下载","上传","延迟","丢包率","运行时间"],rows.map(n=>{
   const s=current(n),ts=targetsFor(n),p=combineProbes(probesFor(n,chooseCardTargets(n))),loss=combineProbes(probesFor(n,chooseCardTargets(n,"loss"))).loss;
-  const vals=ui.board==="carriers"?["电信","联通","移动"].map(op=>{const v=combineProbes(probesFor(n,ts.filter(t=>t.operator===op))).latency;return v==null?"暂无":num(v,0)+" ms"}):[readingPercent(cpu(s),2),readingPercent(s?.mem,2),readingPercent(s?n.disk:null,1),readingRate(s?.rx_bps),readingRate(s?.tx_bps),p.latency==null?"暂无":num(p.latency,0)+" ms",pct(loss)];
+  const vals=ui.board==="carriers"?["电信","联通","移动"].map(op=>{const v=combineProbes(probesFor(n,ts.filter(t=>t.operator===op))).latency;return v==null?"暂无":num(v,0)+" ms"}):[pair(s,"cpu",v=>readingPercent(v,2),n.aggregations),pair(s,"mem",v=>readingPercent(v,2),n.aggregations),pair(s,"disk_percent",v=>readingPercent(v,1),n.aggregations),pair(s,"rx_bps",readingRate,n.aggregations),pair(s,"tx_bps",readingRate,n.aggregations),p.latency==null?"暂无":num(p.latency,0)+" ms",pct(loss)];
   return h("tr",{},cell(link(navNode(n),[flag(n.country)," ",n.name],"card-name")),cell(n.group||"未分组"),cell([point(n),n.online?" 在线":" 离线"]),vals.map(v=>cell(v)),cell(duration(s?.uptime)));
  }));
  main.replaceChildren(h("div",{class:"front-overview"},nodeSummary(online),trafficSummary(online),map()),
@@ -156,9 +155,9 @@ function chartBox(def,tag,caption=""){
 function drawBox(box,ds,source,options={}){
  if(!box.chart.isConnected)return;
  const [title,,keys,format,max]=box.def;
- const picks=box.tag==="cpu"?keys.filter(([key])=>ds.points.some(p=>Number.isFinite(p[key]))):keys;
+ const [dataset,series]=Object.hasOwn(resourceSeries,box.tag)?resourceChart(ds,keys):[ds,keys.map(([key,label,color])=>({key,label,color,fill:true}))];
  const empty=box.tag==="temp"?"所选时段没有温度读数":box.tag==="storage"?"所选时段没有硬盘使用率采样":"所选时段暂无采样";
- plot(box.chart,ds,picks.map(([key,label,color])=>({key,label,color,fill:true})),{format,max,timezone:data.timezone,label:title,empty,source,...options});
+ plot(box.chart,dataset,series,{format,max,timezone:data.timezone,label:title,empty,source,...options});
 }
 function failBoxes(boxes,err){if(err.name==="AbortError")return;for(const b of boxes)if(b.chart.isConnected)b.chart.replaceChildren(blank(err.message))}
 function hardwareDetails(n,signal){
@@ -197,7 +196,8 @@ function detail(n,tab,signal){
  const cards=resourceCards(n);
  const toolbar=h("div",{class:"detail-range panel"},h("span",{},point(n),n.online?"节点在线":"节点离线"," · 最近上报 "+stamp(n.last_seen_ms)),
  h("div",{class:"q-pills","aria-label":"资源时间范围"},[[0,"实时"],[1,"1h"],[6,"6h"],[24,"24h"],[168,"7天"],[720,"30天"]].filter(([v])=>v<=data.metric_days*24).map(([v,t])=>chips(t,()=>{range=v;render()},v===range,{"aria-label":v===0?"实时":v+" 小时"}))));
- const labels={cpu:pct(cpu(s)),mem:pct(s?.mem),storage:pct(n.disk),net:rate(s?.rx_bps)+" ↓ / "+rate(s?.tx_bps)+" ↑",io:diskRate(s?.disk_read_bps)+" 读 / "+diskRate(s?.disk_write_bps)+" 写",load:num(s?.load1,2),tcp:num(s?.tcp,0),temp:s?.temp_c==null?"未上报传感器温度":num(s.temp_c)+" °C"};
+ const currentValue=(key,fmt)=>pair(s,key,fmt,n.aggregations);
+ const labels={cpu:currentValue("cpu",pct),mem:currentValue("mem",pct),storage:currentValue("disk_percent",pct),net:null,io:null,load:currentValue("load1",v=>num(v,2)),tcp:currentValue("tcp",num),temp:currentValue("temp_c",v=>num(v)+" °C")};
  const layout=["cpu","net","tcp","mem","storage","io","load","temp"],boxes=layout.map(k=>{
    let def=resourceSeries[k];if(k==="cpu")def=["负载详情","cpu",[["cpu_peak","CPU 峰值","blue"],["cpu_avg","CPU 平均","teal"],["mem","内存","violet"],["swap","Swap","amber"]],pct];
    else if(k==="net"||k==="tcp")def=[k==="net"?"带宽监控":"TCP 连接数",...def.slice(1)];
@@ -281,7 +281,7 @@ async function refresh(){
  try{
   const expected=++version,next=await fetchJSON("/api/status");if(expected!==version)return;
   const authChanged=!!data&&data.logged_in!==next.logged_in;if(authChanged){historyCache.clear();clearQuality();clearNodeNetwork();cardTargets.clear();hardwareOpen.clear();stable=[]}
-  const sig=JSON.stringify([next.logged_in,next.nodes.map(n=>[n.id,n.online,n.last_seen_ms,n.name,n.group,n.country]),next.targets.map(t=>[t.id,t.name,t.region,t.operator,t.revision,t.node_ids]),next.probes.map(p=>p.at_ms),Math.floor(next.now_ms/60000)]);
+  const sig=JSON.stringify([next.logged_in,next.nodes.map(n=>[n.id,n.online,n.last_seen_ms,n.name,n.group,n.country,n.aggregations]),next.targets.map(t=>[t.id,t.name,t.region,t.operator,t.revision,t.node_ids]),next.probes.map(p=>p.at_ms),Math.floor(next.now_ms/60000)]);
   data=next;banner.hidden=true;
   if(builtSignature!==sig||authChanged){const interacting=modal.open||document.querySelector(".node-picker[open],.theme-picker[open]")||main.querySelector('.card-menu[open],[aria-label="暂停回看"]')||["INPUT","SELECT"].includes(document.activeElement?.tagName);
    if(!interacting||authChanged){render();builtSignature=sig}}

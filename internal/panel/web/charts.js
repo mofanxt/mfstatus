@@ -39,7 +39,7 @@ export function plot(root, data, series, options = {}) {
     ...(data.to_ms - data.from_ms > 28 * 3600000 ? {month: "numeric", day: "numeric"} : {hour: "2-digit", minute: "2-digit"})});
 
   const legend = h("ul", {class: "chart-legend"}, series.map(item =>
-    h("li", {}, h("span", {class: "swatch " + item.color, "aria-hidden": true}), item.label)));
+    h("li", {}, h("span", {class: "swatch " + item.color + (item.dash ? " dashed" : ""), "aria-hidden": true}), item.label)));
   series.forEach((item,i) => {legend.children[i].firstChild.style.backgroundColor = colors[item.color]});
   root.before(legend);
   const readout = samples ? chartReadout(root,canvas,data,series,colors,value,options) : null;
@@ -121,6 +121,7 @@ export function plot(root, data, series, options = {}) {
         ctx.setLineDash([]);
       }
       ctx.strokeStyle = colors[item.color];
+      ctx.setLineDash(item.dash || []);
       ctx.lineWidth = 1.6;
       ctx.lineJoin = "round";
       for (const run of chunks) {
@@ -149,6 +150,7 @@ export function plot(root, data, series, options = {}) {
         ctx.stroke();
       }
     }
+    ctx.setLineDash([]);
     for(const mark of options.guides||[]){
       if(!Number.isFinite(mark.value)||mark.value<lower||mark.value>upper)continue;
       const pos=y(mark.value);ctx.setLineDash([3,4]);ctx.lineWidth=1;ctx.strokeStyle=colors[mark.color];ctx.beginPath();ctx.moveTo(left,pos);ctx.lineTo(right,pos);ctx.stroke();ctx.setLineDash([]);

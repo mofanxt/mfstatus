@@ -18,6 +18,7 @@ func TestRememberedAdminSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dropWindowColumnsForTest(t, before)
 	if _, err = before.db.Exec("DROP TABLE admin_sessions; INSERT INTO node_groups(id,name) VALUES(85,'旧分组'); PRAGMA user_version=3;"); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +31,7 @@ func TestRememberedAdminSession(t *testing.T) {
 	}
 	defer func() { app.Close() }()
 	var version, id int
-	if err = app.store.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
+	if err = app.store.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
 		t.Fatal("会话迁移失败", err)
 	}
 	if err = app.store.db.QueryRow("SELECT id FROM node_groups WHERE name='旧分组'").Scan(&id); err != nil || id != 85 {

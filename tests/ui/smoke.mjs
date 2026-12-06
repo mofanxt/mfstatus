@@ -42,10 +42,17 @@ try{
   const waitFront=page.waitForResponse(r=>r.url()===base+"/api/status"&&r.status()===200);
   await go("/");const status=await (await waitFront).json();await page.waitForSelector(".monitor-card");
   assert.equal(await page.locator(".monitor-card").count(),nodeCount);
-  const cards=await page.locator(".monitor-card").evaluateAll(rows=>rows.map(el=>({id:el.dataset.node,fields:Object.fromEntries([...el.querySelectorAll("[data-field]")].map(x=>[x.dataset.field,x.querySelector("strong").textContent.trim().replace(/\s+/g," ")])),strips:[...el.querySelectorAll(".quality-strip")].map(x=>x.children.length)})));
+  const cards=await page.locator(".monitor-card").evaluateAll(rows=>rows.map(el=>({id:el.dataset.node,fields:Object.fromEntries([...el.querySelectorAll("[data-field]")].map(x=>[x.dataset.field,x.querySelector(".window-readings")?Object.fromEntries([...x.querySelectorAll("[data-stat]")].map(y=>[y.dataset.stat,y.querySelector("strong").textContent.trim().replace(/\s+/g," ")])):x.querySelector("strong").textContent.trim()])),strips:[...el.querySelectorAll(".quality-strip")].map(x=>x.children.length)})));
   for(const card of cards){
     const n=status.nodes.find(n=>n.id===card.id),s=n.online?n.latest:null;
-    for(const [key,val] of Object.entries({cpu:ratio(s?.cpu_peak??s?.cpu_avg,2),mem:ratio(s?.mem,2),disk:ratio(s?n.disk:null,1),swap:pct(s?.swap),down:speed(s?.rx_bps),up:speed(s?.tx_bps),read:io(s?.disk_read_bps),write:io(s?.disk_write_bps)}))assert.equal(card.fields[key],val,key);
+    for(const [name,key,group,fmt] of [["cpu","cpu","cpu",v=>ratio(v,2)],["mem","mem","memory",v=>ratio(v,2)],["disk","disk_percent","storage",v=>ratio(v,1)],["swap","swap","swap",pct],["down","rx_bps","bandwidth",speed],["up","tx_bps","bandwidth",speed],["read","disk_read_bps","disk_io",io],["write","disk_write_bps","disk_io",io]]){
+      const flags=n.aggregations[group],observed=key==="cpu"?{peak:s?.cpu_peak,average:s?.cpu_avg}:s?.stats?.[key],expected={};
+      if(flags.peak||flags.average){
+        if(s&&s.stats_version!==1&&key!=="cpu")expected.legacy=fmt(s[key]);
+        else for(const mode of ["peak","average"])if(flags[mode]&&(!s||s.stats_version===1||!Number.isFinite(observed?.peak)&&!Number.isFinite(observed?.average)||Number.isFinite(observed?.[mode])))expected[mode]=fmt(observed?.[mode]);
+      }
+      assert.deepEqual(card.fields[name],expected,name);
+    }
     const ts=status.targets.filter(t=>t.node_ids.includes(n.id));
     const samples=status.probes.filter(p=>p.node_id===n.id&&ts.some(t=>t.id===p.target_id&&status.now_ms-p.at_ms<1000*Math.max(180,t.interval_seconds*3)));
     let sent=0,ok=0,weighted=0;for(const r of samples){sent+=r.sent;ok+=r.ok;if(r.ok)weighted+=r.ok*r.mean_ms}
@@ -98,7 +105,7 @@ try{
   }
   await go("/admin#overview");await heading("资源趋势");await page.getByLabel("资源趋势指标").selectOption("net");await page.waitForSelector('canvas[aria-label="网络带宽"]');
   await go("/admin#nodes");await heading("节点列表");await page.getByLabel("搜索节点",{exact:true}).fill(chosen.name);await page.locator("#node-rows tbody tr").first().getByRole("button",{name:"编辑",exact:true}).click();
-  for(const label of ["监控上报（秒）","任务轮询（秒）","CPU 上报方式","CPU 峰值采集（秒）","每批最多派发的探测任务","国家或地区代码"])await page.getByLabel(label,{exact:true}).waitFor();await press("取消");
+  for(const label of ["监控上报（秒）","任务轮询（秒）","CPU 峰值","CPU 平均值","网络带宽 峰值","网络带宽 平均值","CPU 峰值采集（秒）","每批最多派发的探测任务","国家或地区代码"])await page.getByLabel(label,{exact:true}).waitFor();await press("取消");
   await go("/admin#nodes/"+chosen.id);await heading("资源历史");await page.waitForFunction(()=>document.querySelectorAll(".chart-grid canvas").length===8);await heading("磁盘与挂载点");await heading("网络接口");
   await go("/admin#groups");await heading("节点分组");assert.equal(await page.locator("tbody tr").count(),overview.groups.length);
   await go("/admin#sources");await heading("来源节点");assert.equal(await page.locator("tbody tr").count(),nodeCount);

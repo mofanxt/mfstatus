@@ -1,5 +1,5 @@
 use crate::cpu::CpuWindow;
-use crate::model::{CpuMode, Policy, Probe, Report, Sample, Target};
+use crate::model::{Policy, Probe, Report, Sample, Target};
 use crate::{Config, Result, system};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use std::collections::{BTreeMap, HashSet};
@@ -141,6 +141,7 @@ pub async fn run(cfg: Config, client: Client) -> Result<()> {
     cpu.reset(now.into_std());
     let mut system = system::Collector::default();
     let mut cached = Sample::default();
+    let mut sys_window = crate::windows::SystemWindow::default();
     let mut due = now + Duration::from_secs(settings.report_seconds);
     let mut cpu_due = now + Duration::from_secs(1);
     let mut sys_due = now;
@@ -148,50 +149,50 @@ pub async fn run(cfg: Config, client: Client) -> Result<()> {
     let interrupt = signal::ctrl_c();
     tokio::pin!(interrupt);
     loop {
+        // 合并几乎重合的常规采集与上报边界，避免毫秒级短片段放大速率。
+        let sys_wake = if due.saturating_duration_since(sys_due) < Duration::from_millis(100) {
+            due
+        } else {
+            sys_due
+        };
         tokio::select! {
             msg = policies.changed() => {
                 msg?;
                 let next = policies.borrow_and_update().clone();
-                if next.report_seconds != settings.report_seconds || next.cpu_mode != settings.cpu_mode || next.cpu_sample_seconds!=settings.cpu_sample_seconds {
+                if next.report_seconds != settings.report_seconds || next.cpu_mode != settings.cpu_mode || next.cpu_sample_seconds!=settings.cpu_sample_seconds || next.aggregations!=settings.aggregations || next.system_sample_seconds!=settings.system_sample_seconds || next.interfaces!=settings.interfaces {
                     let now=Instant::now();
                     due=now+Duration::from_secs(next.report_seconds);
                     cpu_due=now+Duration::from_secs(next.cpu_sample_seconds);
                     cpu.set_cadence(next.cpu_sample_seconds);cpu.reset(now.into_std());
                 }
-                if next.system_sample_seconds!=settings.system_sample_seconds || next.report_seconds!=settings.report_seconds || next.interfaces!=settings.interfaces {
-                   sys_due=Instant::now();system=system::Collector::default();
+                if next.system_sample_seconds!=settings.system_sample_seconds || next.report_seconds!=settings.report_seconds || next.interfaces!=settings.interfaces || next.aggregations!=settings.aggregations || next.cpu_mode!=settings.cpu_mode || next.cpu_sample_seconds!=settings.cpu_sample_seconds {
+                   sys_due=Instant::now();system=system::Collector::default();sys_window=crate::windows::SystemWindow::default();cached=Sample::default();
                 }
                 settings = next;
             }
-            _ = tokio::time::sleep_until(if settings.cpu_mode==CpuMode::Peak{due.min(cpu_due).min(sys_due)}else{due.min(sys_due)}) => {
+            _ = tokio::time::sleep_until(if settings.choice("cpu").peak{due.min(cpu_due).min(sys_wake)}else{due.min(sys_wake)}) => {
                 let now = Instant::now();
                 let stamp=unix_ms();
-                if settings.cpu_mode==CpuMode::Peak && now>=cpu_due {
+                if settings.choice("cpu").peak && now>=cpu_due {
                     cpu.tick_peak(now.into_std());
                     cpu_due+=Duration::from_secs(settings.cpu_sample_seconds);
                     if cpu_due<=now{cpu_due=now+Duration::from_secs(settings.cpu_sample_seconds);}
                 }
                 let reporting=now>=due;
-                let summary=reporting.then(||{
-                    if settings.cpu_mode==CpuMode::Peak{cpu.close_peak(now.into_std());cpu_due=due+Duration::from_secs(settings.cpu_sample_seconds);}
-                    cpu.take(now.into_std(),settings.cpu_mode)
-                });
-                let sys_interval=if settings.system_sample_seconds==0 {settings.report_seconds}else{settings.system_sample_seconds};
-                if now>=sys_due || (reporting && sys_interval==settings.report_seconds) {
-                    let filters=settings.interfaces.clone();
+                let summary=reporting.then(||cpu.finish(now.into_std(),settings.choice("cpu")));
+                let sys_interval=settings.system_interval();
+                if now>=sys_wake || reporting {
+                    let filters=settings.interfaces.clone();let reads=system::ResourceReads::from_policy(&settings);
                     let mut collector=std::mem::take(&mut system);
                     if let Ok((collector,reading))=tokio::task::spawn_blocking(move||{
-                        let sample=collector.collect(stamp,now.into_std(),filters.as_deref());(collector,sample)
-                    }).await{cached=reading;system=collector;}else{cached=Sample::default();}
-                    sys_due=if sys_interval==settings.report_seconds {if reporting{due+Duration::from_secs(sys_interval)}else{due}}else{
-                        let next=sys_due+Duration::from_secs(sys_interval);if next<=now{now+Duration::from_secs(sys_interval)}else{next}
-                    };
+                        let sample=collector.collect(stamp,now.into_std(),filters.as_deref(),reads,reporting);(collector,sample)
+                    }).await{sys_window.observe(now.into_std(),&reading,&settings);cached=reading;system=collector;}else{cached=Sample::default();sys_window=crate::windows::SystemWindow::default();}
+                    sys_due=now+Duration::from_secs(sys_interval);
                 }
-                if let Some(cpu)=summary {
+                if let Some((peak,avg,covered))=summary {
                     let mut sample=cached.clone();
-                    sample.at_ms=stamp;
-                    match cpu.mode{CpuMode::Peak=>sample.cpu_peak=cpu.value,CpuMode::Average=>sample.cpu_avg=cpu.value}
-                    sample.cpu_covered_ms=cpu.covered_ms;
+                    sample.at_ms=stamp;sample.cpu_peak=peak;sample.cpu_avg=avg;sample.cpu_covered_ms=covered;
+                    sys_window.finish(&mut sample,&settings);
                     if window_tx.try_send(Window{sample,version:settings.version}).is_err() {eprintln!("上报队列已满，跳过一个周期");}
                     due+=Duration::from_secs(settings.report_seconds);
                     if due<=now{due=now+Duration::from_secs(settings.report_seconds);}

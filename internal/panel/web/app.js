@@ -1,3 +1,4 @@
+import {pair,primary,readingRows,totalRows,resourceChart,choice,aggregationFields,aggregationValues} from "./resource-stats.js";
 import {icon,resourceSeries} from "./monitor.js";
 import {region,flag} from "./country.js";
 import {h, btn, field, toggle, fieldset, showDialog, table, cell, notice, integer} from "./forms.js";
@@ -22,10 +23,7 @@ const shortTime = at => at > 0 ? new Intl.DateTimeFormat("zh-CN", {
 const path = (...parts) => "/api/" + parts.map(encodeURIComponent).join("/");
 const groupName = n => state.groups.find(g => g.id === n.group_id)?.name || "未分组";
 const active = n => n.online ? n.latest : null;
-const cpuValue = sample => sample?.cpu_peak ?? sample?.cpu_avg ?? null;
-const cpuModeText = mode => mode === "average" ? "平均值" : "峰值";
-const observedMode = (sample, configured) => sample?.cpu_peak != null ? "peak" : sample?.cpu_avg != null ? "average" : configured;
-const cpuModes = [["peak", "峰值（按采集间隔）"], ["average", "平均值（上报周期）"]];
+const cpuModeText = mode => [mode.peak&&"峰值",mode.average&&"平均值"].filter(Boolean).join("和")||"未启用";
 let refreshing = false;
 let loggedIn = false;
 
@@ -133,11 +131,6 @@ function stats(...items) {
   return h("dl", {class: "stats"}, items);
 }
 
-function sumAvailable(rows, key) {
-  const values = rows.map(n => active(n)?.[key]).filter(Number.isFinite);
-  return values.length ? values.reduce((a, b) => a + b, 0) : null;
-}
-
 function warnings() {
   return state.nodes.flatMap(n => {
     const result = [];
@@ -145,11 +138,6 @@ function warnings() {
     return result;
   }).sort((a, b) => a.style.localeCompare(b.style));
 }
-
-const cpuSeries = [
-  {key: "cpu_avg", label: "CPU 平均", color: "blue", fill: true},
-  {key: "cpu_peak", label: "CPU 峰值", color: "violet", fill: true},
-];
 
 function rangePicker(selected, maxDays, change) {
   const choices = [[1, "1 小时"], [6, "6 小时"], [24, "24 小时"], [168, "7 天"], [720, "30 天"]];
@@ -175,15 +163,11 @@ async function loadTrend(root, node, hours, metric) {
   try {
     const dataset = await api(path("nodes", node.id, "history") + "?hours=" + hours);
     const [label,,keys,format,max] = resourceSeries[metric];
-    chart(root, dataset, metric==="cpu"?visibleCPU(dataset,node):keys.map(([key,label,color])=>({key,label,color,fill:true})), {max,format,label,source:node.id,empty:metric==="temp"?"所选时段没有温度读数":"所选时段暂无采样"});
+    const [visible,series]=resourceChart(dataset,keys);
+    chart(root, visible, series, {max,format,label,source:node.id,empty:metric==="temp"?"所选时段没有温度读数":"所选时段暂无采样"});
   } catch (err) {
     if (root.isConnected) root.replaceChildren(h("p", {class: "empty error"}, err.message));
   }
-}
-
-function visibleCPU(dataset, node) {
-  const chosen = cpuSeries.filter(item => dataset.points.some(point => Number.isFinite(point[item.key])));
-  return chosen.length ? chosen : [cpuSeries[node.cpu_mode === "average" ? 0 : 1]];
 }
 
 function meter(n, danger = 85) {
@@ -195,7 +179,8 @@ function meter(n, danger = 85) {
 
 function dashboard() {
   const live = state.nodes.filter(n => n.online);
-  const peaks = live.filter(n => Number.isFinite(cpuValue(n.latest))).sort((a, b) => cpuValue(b.latest) - cpuValue(a.latest));
+  const cpu=n=>primary(n.latest,"cpu",n.aggregations);
+  const peaks=live.filter(n=>Number.isFinite(cpu(n))).sort((a,b)=>cpu(b)-cpu(a));
   const alerts = warnings();
   const focus = state.nodes.find(n => n.id === state.focus) || peaks[0] || state.nodes[0];
   const pick = focus ? h("select", {"aria-label": "资源趋势节点", onchange: event => { state.focus = event.target.value; render(); }},
@@ -203,7 +188,7 @@ function dashboard() {
   const metric=state.dashboardMetric;
   const metricPick=h("select",{"aria-label":"资源趋势指标",onchange:e=>{state.dashboardMetric=e.target.value;render()}},Object.entries(resourceSeries).map(([k,[title]])=>h("option",{value:k,selected:k===metric},title)));
   const trend = chartPanel("资源趋势", h("div", {class: "actions"}, pick,metricPick,
-    rangePicker(state.hours, state.metric_days, hours => { state.hours = hours; render(); })), focus ? (metric==="cpu"?"CPU · "+cpuModeText(observedMode(focus.latest,focus.cpu_mode)):resourceSeries[metric][0]) : null);
+    rangePicker(state.hours, state.metric_days, hours => { state.hours = hours; render(); })), focus ? (metric==="cpu"?"CPU · "+cpuModeText(choice(focus.aggregations,"cpu")):resourceSeries[metric][0]) : null);
   const watch = h("section", {class: "panel"}, panelHeader("需关注", h("span", {class: "note"}, alerts.length + " 项")),
     h("div", {class: "panel-body"}, alerts.length ? h("ul", {class: "watch-list"}, alerts.slice(0, 6).map(item =>
       h("li", {}, h("a", {href: "#nodes/" + item.n.id}, h("span", {class: "dot " + item.style, "aria-hidden": true}),
@@ -212,10 +197,9 @@ function dashboard() {
   const root = [
     pageHeader("监控总览", timestamp(state.now_ms) + " 更新 · " + state.timezone, [btn("＋ 添加节点", () => nodeForm(), "primary")]),
     stats(stat("在线节点", live.length + " / " + state.nodes.length, "按最近一次上报判定", "good"),
-      stat("最高 CPU 使用率", percent(cpuValue(peaks[0]?.latest)), peaks[0] ? peaks[0].name + " · " +
-        cpuModeText(observedMode(peaks[0].latest, peaks[0].cpu_mode)) : "当前没有有效采样", "peak"),
-      stat("当前下载", rate(sumAvailable(live, "rx_bps")), "在线节点总计"),
-      stat("当前上传", rate(sumAvailable(live, "tx_bps")), "在线节点总计")),
+      stat("最高 CPU 使用率节点", peaks[0]?pair(peaks[0].latest,"cpu",percent,peaks[0].aggregations):"—", peaks[0]?.name||"当前没有有效采样","peak"),
+      stat("当前下载",readingRows(totalRows(live,"rx_bps"),rate),"在线节点各自窗口的读数之和"),
+      stat("当前上传",readingRows(totalRows(live,"tx_bps"),rate),"在线节点各自窗口的读数之和")),
     h("div", {class: "dashboard-grid"}, trend.root, watch),
     h("section", {class: "panel"}, panelHeader("节点状态", h("a", {href: "#nodes", class: "button"}, "管理节点")),
       nodeTable(state.nodes, false)),
@@ -242,8 +226,8 @@ function nodeTable(nodes, manage) {
           updateNodeRows();
         }})) : null,
       cell([nodeLink(n), h("small", {}, groupName(n))]),
-      cell(nodeState(n)), cell([percent(cpuValue(value)), h("small", {}, cpuModeText(observedMode(value, n.cpu_mode)))], "numeric"),
-      cell(meter(value?.mem)), cell(rate(value?.rx_bps), "numeric"), cell(rate(value?.tx_bps), "numeric"),
+      cell(nodeState(n)), cell(pair(value,"cpu",percent,n.aggregations),"numeric"),
+      cell(pair(value,"mem",percent,n.aggregations)), cell(pair(value,"rx_bps",rate,n.aggregations),"numeric"), cell(pair(value,"tx_bps",rate,n.aggregations),"numeric"),
       manage ? cell(h("div",{class:"actions"},btn("编辑", () => nodeForm(n), "small"),btn("安装",()=>installDialog(n.id),"small",{disabled:!n.enabled}))) : cell(shortTime(n.last_seen_ms), "numeric"));
   });
   return table(headers, rows, manage && state.nodes.length ? "没有匹配的节点" : "还没有节点。添加节点后即可连接 Agent。");
@@ -314,10 +298,10 @@ function batchDialog() {
     h("div", {}, h("p", {class: "note"}, "留空的字段保持原值。"),
       fieldset("间隔", field("监控上报（秒）", "report", {type: "number", min: 10, max: 3600}),
         field("任务轮询（秒）", "poll", {type: "number", min: 10, max: 3600}),
-        field("CPU 上报方式", "cpu_mode", {value: ""}, [["", "保持原值"], ...cpuModes]), ...advanced(null,true))),
+        ...advanced(null,true)), aggregationFields(null,true)),
     async form => {
       const result = await api("/api/nodes/settings", "PATCH", {ids, report_seconds: integer(form.get("report")), poll_seconds: integer(form.get("poll")),
-        ...advancedValues(form),cpu_mode: form.get("cpu_mode") || null});
+        ...advancedValues(form),aggregations:aggregationValues(form,true)});
       state.selected.clear();
       await refresh();
       notice("已保存 " + result.updated + " 个节点的设置");
@@ -326,7 +310,7 @@ function batchDialog() {
 
 const policyFields=[
   ["cpu_sample_seconds","CPU 峰值采集（秒）",1,1,3600],
-  ["system_sample_seconds","常规指标采集（秒，0 跟随上报）",0,0,3600],
+  ["system_sample_seconds","常规指标采集（秒，0 自动）",0,0,3600],
   ["task_batch","每批最多派发的探测任务",20,1,64],
   ["probe_concurrency","最多同时探测的目标",15,1,32],
 ];
@@ -355,9 +339,9 @@ function nodeForm(n) {
     fieldset("上报与接口",
       field("监控上报（秒）", "report_seconds", {value: n?.report_seconds ?? 30, type: "number", min: 10, max: 3600, required: true}),
       field("任务轮询（秒）", "poll_seconds", {value: n?.poll_seconds ?? 60, type: "number", min: 10, max: 3600, required: true}),
-      field("CPU 上报方式", "cpu_mode", {value: n?.cpu_mode || "peak"}, cpuModes),
       field("网速接口（逗号分隔）", "interfaces", {value: n?.interfaces?.join(", ") || "", placeholder: "自动选择默认路由接口"})),
     fieldset("采集与任务", ...advanced(n)),
+    aggregationFields(n?.aggregations),
     fieldset("国家与可见范围",field("国家或地区代码", "country", {value:n?.country_override, maxlength:2,placeholder:"自动识别，可手动填写 CN、HK 等"}),
       field("定位 IP（经中转或 NAT 时可选）","location_ip",{value:n?.location_ip,placeholder:"留空自动定位"}),
       toggle("在未登录的前台公开此节点", "public", n?.public ?? false)),
@@ -366,7 +350,7 @@ function nodeForm(n) {
     const p = {
       name: form.get("name"), group_id: integer(form.get("group_id")), note: form.get("note"),
       enabled: form.has("enabled"), report_seconds: integer(form.get("report_seconds")), poll_seconds: integer(form.get("poll_seconds")),
-      cpu_mode: form.get("cpu_mode"), interfaces: form.get("interfaces").split(/[,，]/).map(value => value.trim()).filter(Boolean),
+      aggregations:aggregationValues(form), cpu_mode:form.has("stat_cpu_average")&&!form.has("stat_cpu_peak")?"average":"peak", interfaces: form.get("interfaces").split(/[,，]/).map(value => value.trim()).filter(Boolean),
       ...advancedValues(form),sort_order:integer(form.get("sort_order")), location_ip:form.get("location_ip").trim(),country_override:form.get("country").trim().toUpperCase(),public:form.has("public"),
     };
     const out = await api(n ? path("nodes", n.id) : path("nodes"), n ? "PUT" : "POST", p);
@@ -408,7 +392,7 @@ function detail(id) {
   const range = rangePicker(state.hours, state.metric_days, hours => { state.hours = hours; render(); });
   const charts = Object.entries(resourceSeries).map(([k,[title,,keys,format,max]])=>{
     const item=chartPanel(title);item.root.dataset.metric=k;
-    return {...item,title,series:k==="cpu"?cpuSeries:keys.map(([key,label,color])=>({key,label,color,fill:true})),
+    return {...item,title,keys,
       options:{format,max,empty:k==="temp"?"所选时段没有温度读数":"所选时段暂无采样"}};
   });
   main.replaceChildren(
@@ -435,18 +419,20 @@ function detail(id) {
       h("span", {}, "Agent ", h("strong", {}, n.host.version || "—")),
       h("span", {}, "策略 ", h("strong", {}, "v" + n.applied_version + " / v" + n.config_version)),
       h("span", {}, "上报 / 轮询 ", h("strong", {}, n.report_seconds + " s / " + n.poll_seconds + " s"))),
-    stats(stat("CPU · " + cpuModeText(observedMode(last, n.cpu_mode)), percent(cpuValue(last)),
+    stats(stat("CPU 使用率",pair(last,"cpu",percent,n.aggregations),
       (last?.cpu_covered_ms / 1000 || 0).toFixed(0) + " 秒有效采样", "peak"),
-      stat("CPU 上报方式", cpuModeText(n.cpu_mode), n.applied_version === n.config_version ? "策略已应用" : "等待 Agent 应用"),
-      stat("内存", percent(last?.mem), bytes(last?.mem_total) + " 总容量"),
-      stat("已建立 TCP", decimal(last?.tcp_established), "总连接 " + decimal(last?.tcp))),
+      stat("CPU 上报方式", cpuModeText(choice(n.aggregations,"cpu")), n.applied_version === n.config_version ? "策略已应用" : "等待 Agent 应用"),
+      stat("内存",pair(last,"mem",percent,n.aggregations),bytes(last?.mem_total)+" 总容量"),
+      stat("已建立 TCP",pair(last,"tcp_established",v=>fixed(v),n.aggregations),"最近一次上报窗口")),
     h("section", {class: "panel"}, panelHeader("资源历史", range)),
     h("div", {class: "chart-grid"}, charts.map(item => item.root)),
     h("div", {class: "detail-grid"}, h("section", {class: "panel"}, panelHeader("磁盘与挂载点"), mounted),
       h("section", {class: "panel"}, panelHeader("网络接口"), interfaces)));
   api(path("nodes", id, "history") + "?hours=" + state.hours).then(dataset => {
-    for (const item of charts) chart(item.chart, dataset, item.series === cpuSeries ? visibleCPU(dataset, n) : item.series,
-      {...item.options, label: item.title,source:id});
+    for (const item of charts){
+      const [visible,series]=resourceChart(dataset,item.keys);
+      chart(item.chart,visible,series,{...item.options,label:item.title,source:id});
+    }
   }).catch(err => {
     for (const item of charts) if (item.chart.isConnected) item.chart.replaceChildren(h("p", {class: "empty error"}, err.message));
   });

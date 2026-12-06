@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/mofanxt/mfstatus/internal/model"
@@ -54,10 +55,7 @@ func (s *store) policy(ctx context.Context, id, token string) (model.Policy, err
 	if err != nil {
 		return model.Policy{}, err
 	}
-	if p.CPUMode == "" {
-		p.CPUMode = model.CPUModePeak
-	}
-	return model.Policy{Version: version, ReportSeconds: p.ReportSeconds, PollSeconds: p.PollSeconds,
+	return model.Policy{Aggregations: p.Aggregations, Version: version, ReportSeconds: p.ReportSeconds, PollSeconds: p.PollSeconds,
 		CPUSampleSeconds: p.CPUSampleSeconds, SystemSampleSeconds: p.SystemSampleSeconds, TaskBatch: p.TaskBatch, ProbeConcurrency: p.ProbeConcurrency, Interfaces: p.Interfaces, CPUMode: p.CPUMode, Targets: targets}, tx.Commit()
 }
 
@@ -66,7 +64,7 @@ func between(value *float64, lo, hi float64) bool {
 }
 
 func validSample(s model.Sample) bool {
-	if s.AtMS <= 0 || s.SystemAtMS < 0 || s.SystemAtMS > s.AtMS+1000 || s.CPUCoveredMS < 0 || s.CPUCoveredMS > 3700_000 ||
+	if !validWindowStats(s) || s.AtMS <= 0 || s.SystemAtMS < 0 || s.SystemAtMS > s.AtMS+1000 || s.CPUCoveredMS < 0 || s.CPUCoveredMS > 3700_000 ||
 		s.RxBytes < 0 || s.TxBytes < 0 || s.RxBytes > 1<<45 || s.TxBytes > 1<<45 ||
 		len(s.Volumes) > 32 || len(s.Interfaces) > 64 ||
 		(s.CPUAvg == nil && s.CPUPeak == nil) != (s.CPUCoveredMS == 0) {
@@ -114,14 +112,22 @@ func validProbe(p model.Probe) bool {
 		between(p.MeanMS, 0, 60000) && between(p.MinMS, 0, 60000) && between(p.MaxMS, 0, 60000) && between(p.JitterMS, 0, 60000)
 }
 
-const insertSample = `INSERT INTO samples(
-  node_id,at_ms,cpu_avg,cpu_peak,cpu_covered_ms,mem,swap,load1,load5,load15,rx_bps,tx_bps,disk_read_bps,disk_write_bps,tcp,tcp_established,temp_c,disk_percent,root_percent)
-  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id,at_ms) DO NOTHING`
+var insertSample = `INSERT INTO samples(
+  node_id,at_ms,cpu_avg,cpu_peak,cpu_covered_ms,mem,swap,load1,load5,load15,rx_bps,tx_bps,disk_read_bps,disk_write_bps,tcp,tcp_established,temp_c,disk_percent,root_percent,` + sampleStatsColumns + `)
+  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?` + strings.Repeat(",?", 1+3*len(model.ResourceFields)) + `) ON CONFLICT(node_id,at_ms) DO NOTHING`
 
 func saveSample(ctx context.Context, tx *sql.Tx, node string, s model.Sample) (bool, error) {
 	disk := summarizeVolumes(s.Volumes)
-	result, err := tx.ExecContext(ctx, insertSample, node, s.AtMS, s.CPUAvg, s.CPUPeak, s.CPUCoveredMS, s.Mem, s.Swap,
-		s.Load1, s.Load5, s.Load15, s.RxBPS, s.TxBPS, s.DiskReadBPS, s.DiskWriteBPS, s.TCP, s.TCPEstablished, s.TempC, disk.Percent, disk.RootPercent)
+	args := []any{node, s.AtMS, s.CPUAvg, s.CPUPeak, s.CPUCoveredMS, s.Mem, s.Swap,
+		s.Load1, s.Load5, s.Load15, s.RxBPS, s.TxBPS, s.DiskReadBPS, s.DiskWriteBPS, s.TCP, s.TCPEstablished, s.TempC, disk.Percent, disk.RootPercent, s.StatsVersion}
+	for _, f := range model.ResourceFields {
+		if w, ok := s.Stats[f.Name]; ok {
+			args = append(args, w.Peak, w.Average, w.CoveredMS)
+		} else {
+			args = append(args, nil, nil, nil)
+		}
+	}
+	result, err := tx.ExecContext(ctx, insertSample, args...)
 	if err != nil {
 		return false, err
 	}

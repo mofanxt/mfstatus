@@ -47,11 +47,24 @@ func normalizeNode(p *model.NodeSettings) error {
 	if p.ReportSeconds < 10 || p.ReportSeconds > 3600 || p.PollSeconds < 10 || p.PollSeconds > 3600 {
 		return invalid("上报与轮询间隔须在 10 至 3600 秒之间")
 	}
+	choices := model.DefaultAggregations()
+	for key, mode := range p.Aggregations {
+		if _, exists := choices[key]; !exists {
+			return invalid("未知资源指标组")
+		}
+		choices[key] = mode
+	}
+	p.Aggregations = choices
 	if p.CPUMode == "" {
 		p.CPUMode = model.CPUModePeak
 	}
 	if p.CPUMode != model.CPUModePeak && p.CPUMode != model.CPUModeAverage {
 		return invalid("CPU 上报方式无效")
+	}
+	if m := choices["cpu"]; m.Average && !m.Peak {
+		p.CPUMode = model.CPUModeAverage
+	} else {
+		p.CPUMode = model.CPUModePeak
 	}
 	if len(p.Interfaces) > 16 {
 		return invalid("最多选择 16 个接口")
@@ -74,7 +87,7 @@ func normalizeNode(p *model.NodeSettings) error {
 		p.ProbeConcurrency = 15
 	}
 	if p.CPUSampleSeconds < 1 || p.CPUSampleSeconds > p.ReportSeconds || p.SystemSampleSeconds < 0 || p.SystemSampleSeconds > p.ReportSeconds {
-		return invalid("采集间隔不能超过上报周期，常规指标填 0 表示跟随上报")
+		return invalid("采集间隔不能超过上报周期，常规指标填 0 表示自动选择采集间隔")
 	}
 	if p.TaskBatch < 1 || p.TaskBatch > 64 || p.ProbeConcurrency < 1 || p.ProbeConcurrency > 32 || p.SortOrder < 0 {
 		return invalid("每批任务、并发或排序超出范围")
