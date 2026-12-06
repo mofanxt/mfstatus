@@ -100,10 +100,10 @@ function nodeSummary(online){
  online.length?h("footer",{title:"分别对有对应读数的在线节点取算术平均"},icon("cpu"),"节点均值",h("b",{},"CPU"),readingRows(totalRows(online,"cpu",true),pct),h("b",{},"内存"),readingRows(totalRows(online,"mem",true),pct)):null);
 }
 function trafficSummary(online){
- const rx=totalRows(online,"rx_bps"),tx=totalRows(online,"tx_bps"),bits=8*Math.max(0,...[...rx,...tx].map(x=>x[2]??0));
+ const rx=totalRows(data.nodes,"rx_bps"),tx=totalRows(data.nodes,"tx_bps"),bits=8*Math.max(0,...[...rx,...tx].map(x=>x[2]??0));
  const scale=!online.length?1e9:[1e6,1e7,1e8,1e9,1e10,1e11].find(x=>x>=bits)||Math.max(bits,1e11);
  const boxes=[[rx,"下载","down","in"],[tx,"上传","up","out"]].map(([rows,label,k,cls])=>{
-  const gauge=h("div",{class:"speed-scale"},h("progress",{value:8*Math.max(0,...rows.map(x=>x[2]??0)),max:scale,"aria-label":label+"速率"}),h("small",{},scale>=1e9?num(scale/1e9,0)+"G":num(scale/1e6,0)+"M"));
+  const gauge=h("div",{class:"speed-scale"},rows.some(x=>Number.isFinite(x[2]))?h("progress",{value:8*Math.max(0,...rows.map(x=>x[2]??0)),max:scale,"aria-label":label+"速率"}):h("small",{class:"muted"},"无当前读数"),h("small",{},scale>=1e9?num(scale/1e9,0)+"G":num(scale/1e6,0)+"M"));
   return h("div",{title:label+" · 按各在线节点最近窗口分别求和，峰值可发生在不同时间",class:cls},h("div",{class:"speed-head"},icon(k),readingRows(rows,v=>unit(readingRate(v)))),gauge);
  });
  return h("section",{class:"summary monitor-summary net-summary"},h("h2",{},h("i",{class:"summary-icon"},icon("net")),"网络情况"),h("div",{class:"summary-items"},boxes),

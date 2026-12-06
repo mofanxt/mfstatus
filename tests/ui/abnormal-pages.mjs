@@ -60,6 +60,7 @@ try{
  // 真实等待超过在线阈值，验证最后上报、历史保留和再次上线。
  const last=(await http("GET","/api/nodes/"+core.id)).last_seen_ms;
  await new Promise(r=>setTimeout(r,Math.max(0,last+91500-Date.now())));
+ await go("/");await p.locator(".net-summary .speed-head strong").first().waitFor();assert.deepEqual(await p.locator(".net-summary .speed-head strong").allTextContents(),["—","—"]);
  await go("/#node/"+core.id);assert.match(await p.locator(".offline-note").innerText(),/节点离线.*最后采样/);
  await go("/#network/"+down+"/"+core.id);assert.match(await p.locator(".network-summary").innerText(),/节点离线/);assert.doesNotMatch(await p.locator(".network-summary").innerText(),/100%/);
  const restored=Date.now()-100;await report(core,restored,[round(high,4,37,restored),round(down,4,35,restored)]);

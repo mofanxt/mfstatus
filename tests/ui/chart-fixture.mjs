@@ -24,6 +24,11 @@ try{
     return [readings({cpu_peak:37},"cpu",{cpu:{peak:false,average:true}}),readings({cpu_peak:37},"cpu",{}),readings({cpu_peak:37},"cpu",{cpu:{peak:false,average:false}})];
   });
   assert.deepEqual(flags,[[["average","平均",null]],[["peak","峰值",37]],[]].map(rows=>rows.map(([a,b,c])=>[a,b,c===null?undefined:c])));
+  const totals=await p.evaluate(async()=>{
+    const {totalRows}=await import("/assets/resource-stats.js");
+    const real={stats_version:1,stats:{rx_bps:{peak:0,average:0}}};
+    return [[],[{online:false,sample_fresh:false,latest:real}],[{online:true,sample_fresh:false,latest:real}],[{online:true,sample_fresh:true,latest:real}]].map(ns=>totalRows(ns,"rx_bps").map(r=>r[2]));
+  });assert.deepEqual(totals,[[0],[null],[null],[0,0]]);
   const start=Date.UTC(2024,0,1,0,0,0),step=10000;
   const sample=(sec,mean,max,jitter,ok=5)=>({at_ms:start+sec*1000,mean_ms:mean,max_ms:max,jitter_ms:jitter,sent:5,ok,loss:(5-ok)*20});
   const points=[sample(0,0,1,null),sample(10,11.5,17,0),sample(20,null,null,null,0),sample(90,26,31,2,4),sample(100,14,14,0)];
