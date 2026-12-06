@@ -483,7 +483,7 @@ async function sourcesPage(){
   try{
     const [targets,latest]=await Promise.all([api("/api/targets"),api("/api/probes/latest")]);if(!root.isConnected)return;
     root.replaceChildren(panelHeader("来源节点",h("span",{class:"note"},state.nodes.length+" 台")),table(["来源节点","分组","节点状态","启用目标 / 已分配","最近探测","操作"],state.nodes.map(n=>{
-      const assigned=targets.filter(t=>t.node_ids.includes(n.id)),active=assigned.filter(t=>t.enabled);
+      const assigned=targets.filter(t=>t.node_ids?.includes(n.id)),active=assigned.filter(t=>t.enabled);
       const last=latest.filter(p=>p.node_id===n.id&&active.some(t=>t.id===p.target_id)).reduce((max,p)=>Math.max(max,p.at_ms),0);
       return h("tr",{},cell(nodeLink(n)),cell(groupName(n)),cell(nodeState(n)),cell(active.length+" / "+assigned.length),cell(shortTime(last)),
         cell(assigned.length?h("a",{href:"/#node/"+n.id+"/network",class:"button small"},"查看线路"):"未分配"));

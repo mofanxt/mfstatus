@@ -51,6 +51,8 @@ try{
   assert.equal((await get("/api/targets")).find(t=>t.id===tid).revision,t.revision);
   await open("groups");const editedGroup=page.locator("tr").filter({hasText:renamed});await button("查看节点",editedGroup).click();await page.locator("#node-rows tbody tr").waitFor();assert.equal(await page.locator("#node-rows tbody tr").count(),1);
   await button("编辑",row()).click();await dialog.getByLabel("在未登录的前台公开此节点").uncheck();await button("保存",dialog).click();await dialog.waitFor({state:"hidden"});assert.equal((await guest.request.get(base+"/api/status/targets/"+tid+"/history?node="+nid)).status(),404);
+  await open("network/"+tid);await button("编辑目标").click();await dialog.getByLabel(node,{exact:true}).uncheck();await button("保存",dialog).click();await dialog.waitFor({state:"hidden"});
+  await open("sources");await page.getByRole("heading",{name:"来源节点"}).waitFor();assert.equal(await page.locator("tbody tr").count(),baseNodes.length+1);
   const accept=()=>page.once("dialog",d=>d.accept());await open("network/"+tid);await button("编辑目标").click();accept();await button("删除目标",dialog).click();await dialog.waitFor({state:"hidden"});assert(!(await get("/api/targets")).some(t=>t.id===tid));tid="";
   await open("nodes/"+nid);accept();await button("轮换密钥").click();await dialog.getByRole("heading",{name:"Agent 接入"}).waitFor();assert.equal((await page.request.get(base+"/api/agent/policy",{headers:agentHeaders})).status(),401);await button("关闭",dialog).click();
   accept();await button("删除").click();await page.getByRole("heading",{name:"节点列表"}).waitFor();assert(!(await get("/api/overview")).nodes.some(n=>n.id===nid));nid="";
