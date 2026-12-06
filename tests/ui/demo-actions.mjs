@@ -45,7 +45,7 @@ try{
   assert.equal(report.status(),200);
   const anon=await (await guest.request.get(base+"/api/status")).json();const pub=anon.nodes.find(n=>n.id===nid);assert.equal(pub.country,"JP");assert.equal(pub.report_family,"IPv4");assert.equal(pub.latest.cpu_avg,32);assert.equal(pub.latest.cpu_peak??null,null);assert.equal(pub.storage.root_percent,100*40/90);
   assert.equal(anon.targets.find(t=>t.id===tid).operator,"移动");assert.equal(anon.probes.find(p=>p.target_id===tid).ok,0);
-  await page.goto(base+"/");const monitor=page.locator('.monitor-card[data-node="'+nid+'"]');await monitor.waitFor();assert.equal(await monitor.locator('[data-field="loss"] strong').textContent(),"100%");assert.equal(await monitor.locator('[data-field="latency"] strong').textContent(),"暂无");
+  await page.goto(base+"/");const monitor=page.locator('.monitor-card[data-node="'+nid+'"]');await monitor.waitFor();assert.equal(await monitor.locator(".mode-note").textContent(),"平均");assert.equal(await monitor.locator('[data-field="loss"] strong').textContent(),"100%");assert.equal(await monitor.locator('[data-field="latency"] strong').textContent(),"暂无");
   await monitor.locator(".card-name").click();await page.locator('[data-metric="cpu"] canvas').waitFor();assert.equal(await page.locator('[data-metric="cpu"] canvas').getAttribute("data-series"),"cpu_avg");
   await open("network/"+tid);await button("编辑目标").click();await dialog.getByLabel("运营商").selectOption("联通");await button("保存",dialog).click();await dialog.waitFor({state:"hidden"});
   assert.equal((await get("/api/targets")).find(t=>t.id===tid).revision,t.revision);

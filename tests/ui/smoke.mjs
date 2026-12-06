@@ -21,7 +21,8 @@ const press=x=>page.getByRole("button",{name:x,exact:true}).click();
 const read=async p=>{const r=await page.request.get(base+p);assert.equal(r.status(),200);return r.json()};
 const number=(n,d=1)=>Number.isFinite(n)?Number(n.toFixed(d)).toLocaleString("zh-CN"):"—";
 const pct=n=>Number.isFinite(n)?number(n)+"%":"—";
-const speed=n=>!Number.isFinite(n)?"—":n>=125e6?number(n*8/1e9,2)+" Gbps":n>=125e3?number(n*8/1e6,2)+" Mbps":number(n*8/1e3,1)+" Kbps";
+const speed=n=>{if(!Number.isFinite(n))return "—";const [d,u]=[[1e9,"Gbps"],[1e6,"Mbps"],[1e3,"Kbps"],[1,"bps"]].find(([d])=>d===1||n*8>=d);return (n*8/d).toFixed(d===1?0:2)+" "+u};
+const ratio=(n,d)=>Number.isFinite(n)?n.toFixed(d)+"%":"—";
 const io=n=>Number.isFinite(n)?n>=2**20?number(n/2**20)+" MiB/s":number(n/1024)+" KiB/s":"—";
 const dataset=()=>page.locator(".metric-panel").evaluateAll(els=>Object.fromEntries(els.map(el=>[el.dataset.metric,Number(el.querySelector(".chart").dataset.samples)])));
 const noOverflow=()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2);
@@ -41,7 +42,7 @@ try{
   const cards=await page.locator(".monitor-card").evaluateAll(rows=>rows.map(el=>({id:el.dataset.node,fields:Object.fromEntries([...el.querySelectorAll("[data-field]")].map(x=>[x.dataset.field,x.querySelector("strong").textContent.trim().replace(/\s+/g," ")])),strips:[...el.querySelectorAll(".quality-strip")].map(x=>x.children.length)})));
   for(const card of cards){
     const n=status.nodes.find(n=>n.id===card.id),s=n.online?n.latest:null;
-    for(const [key,val] of Object.entries({cpu:pct(s?.cpu_peak??s?.cpu_avg),mem:pct(s?.mem),disk:pct(s?n.disk:null),swap:pct(s?.swap),down:speed(s?.rx_bps),up:speed(s?.tx_bps),read:io(s?.disk_read_bps),write:io(s?.disk_write_bps)}))assert.equal(card.fields[key],val,key);
+    for(const [key,val] of Object.entries({cpu:ratio(s?.cpu_peak??s?.cpu_avg,2),mem:ratio(s?.mem,2),disk:ratio(s?n.disk:null,1),swap:pct(s?.swap),down:speed(s?.rx_bps),up:speed(s?.tx_bps),read:io(s?.disk_read_bps),write:io(s?.disk_write_bps)}))assert.equal(card.fields[key],val,key);
     const ts=status.targets.filter(t=>t.node_ids.includes(n.id));
     const samples=status.probes.filter(p=>p.node_id===n.id&&ts.some(t=>t.id===p.target_id&&status.now_ms-p.at_ms<1000*Math.max(180,t.interval_seconds*3)));
     let sent=0,ok=0,weighted=0;for(const r of samples){sent+=r.sent;ok+=r.ok;if(r.ok)weighted+=r.ok*r.mean_ms}

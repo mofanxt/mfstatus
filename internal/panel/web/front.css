@@ -90,3 +90,4 @@ body{background:var(--background);color:var(--text)}
 @media(max-width:380px){.front-bar nav a,#front-logout{padding-inline:4px}.front-bar nav .ui-icon{display:none}.front-bar nav .theme-choice .ui-icon{display:block}.admin-bar>div:first-child{font-size:11px}}
 
 .hardware-details{margin-top:14px;align-items:start}.device-panel{overflow:hidden}.device-panel summary{display:flex;align-items:center;gap:8px;cursor:pointer;padding:12px 15px;font-size:13px;font-weight:600;list-style:none}.device-panel summary::-webkit-details-marker{display:none}.device-panel summary .ui-icon:last-child{margin-left:auto}.device-panel[open] summary .ui-icon:last-child{transform:rotate(180deg)}
+.measure.ratio{gap:1px}.reading-label .mode-note{color:var(--muted);font-size:9px}.chart-empty{top:42%;left:8%;right:8%;padding:8px}

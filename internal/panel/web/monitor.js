@@ -28,6 +28,14 @@ export function icon(key){
 export const num=(n,i=1)=>Number.isFinite(n)?Number(n.toFixed(i)).toLocaleString("zh-CN"):"—";
 export const pct=n=>Number.isFinite(n)?num(n,1)+"%":"—";
 export const rate=n=>!Number.isFinite(n)?"—":n>=125e6?num(n*8/1e9,2)+" Gbps":n>=125e3?num(n*8/1e6,2)+" Mbps":num(n*8/1e3,1)+" Kbps";
+// 首页读数保留固定精度，数字和单位分开排版；图表轴刻度保持紧凑。
+export const readingPercent=(n,d=2)=>Number.isFinite(n)?n.toFixed(d)+"%":"—";
+export function readingRate(n){
+ if(!Number.isFinite(n))return "—";
+ const bits=n*8;
+ for(const [scale,u] of [[1e9,"Gbps"],[1e6,"Mbps"],[1e3,"Kbps"],[1,"bps"]])if(bits>=scale||scale===1)return (bits/scale).toFixed(scale===1?0:2)+" "+u;
+}
+export function percentUnit(n,d){return Number.isFinite(n)?h("span",{class:"measure ratio"},n.toFixed(d),h("small",{},"%")):"—"}
 export const bytes=n=>!Number.isFinite(n)?"—":n>=2**40?num(n/2**40,2)+" TiB":n>=2**30?num(n/2**30,2)+" GiB":num(n/2**20,1)+" MiB";
 export const diskRate=n=>Number.isFinite(n)?(n>=2**20?num(n/2**20,1)+" MiB/s":num(n/1024,1)+" KiB/s"):"—";
 export const duration=n=>!Number.isFinite(n)?"—":n>=86400?Math.floor(n/86400)+" 天":n>=3600?Math.floor(n/3600)+" 小时":Math.max(0,Math.floor(n/60))+" 分钟";

@@ -43,8 +43,9 @@ export function plot(root, data, series, options = {}) {
     canvas.width = width * scale;
     canvas.height = height * scale;
     ctx.scale(scale, scale);
-    const left = width < 420 ? 50 : 60;
-    const right = width - 15;
+    if (!numbers.length) {tip.hidden = true; return}
+    let left = width < 420 ? 45 : 51;
+    const right = width - 20;
     const top = 11;
     const bottom = height - 27;
     const range = Math.max(1000, data.to_ms - data.from_ms);
@@ -57,6 +58,7 @@ export function plot(root, data, series, options = {}) {
     }
     const y = n => bottom - ((n - lower) / Math.max(1, upper - lower)) * (bottom - top);
     ctx.font = "10px ui-monospace, monospace";
+    for(let i=0;i<=4;i++)left=Math.max(left,Math.ceil(ctx.measureText(value(lower+(upper-lower)*i/4)).width)+10);
     ctx.fillStyle = axis;
     ctx.strokeStyle = grid;
     ctx.lineWidth = 1;
@@ -76,10 +78,6 @@ export function plot(root, data, series, options = {}) {
     for (let i = 0; i <= marks; i++) {
       const t = data.from_ms + range * i / marks;
       ctx.fillText(times.format(t), x(t), bottom + 15);
-    }
-    if (!numbers.length) {
-      tip.hidden = true;
-      return;
     }
     ctx.save();
     ctx.beginPath();
