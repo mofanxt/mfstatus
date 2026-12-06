@@ -1,4 +1,4 @@
-use crate::model::{Choice, CpuMode};
+use crate::model::Choice;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::time::{Duration, Instant};
@@ -60,7 +60,7 @@ impl CpuWindow {
         self.total = 0;
         self.covered = Duration::ZERO
     }
-    fn record(&mut self, now: Instant, current: Option<Counters>, mode: CpuMode, tail: bool) {
+    fn record(&mut self, now: Instant, current: Option<Counters>, tail: bool) {
         if self.previous.is_some_and(|(t, _)| {
             tail && now.saturating_duration_since(t) < Duration::from_millis(100)
         }) {
@@ -72,11 +72,7 @@ impl CpuWindow {
         };
         let elapsed = now.saturating_duration_since(t);
         let min_ms = if tail { 100 } else { 500 * self.cadence.max(1) };
-        let max_ms = if mode == CpuMode::Average {
-            3700000
-        } else {
-            1750 * self.cadence.max(1)
-        };
+        let max_ms = 1750 * self.cadence.max(1);
         if !(Duration::from_millis(min_ms)..=Duration::from_millis(max_ms)).contains(&elapsed) {
             return;
         }
@@ -96,21 +92,12 @@ impl CpuWindow {
         let pct = 100. * busy as f64 / total as f64;
         self.peak = Some(self.peak.map_or(pct, |p| p.max(pct)));
     }
-    pub fn tick_peak(&mut self, now: Instant) {
-        self.record(now, read(), CpuMode::Peak, false)
+    pub fn tick(&mut self, now: Instant) {
+        self.record(now, read(), false)
     }
     pub fn finish(&mut self, now: Instant, choice: Choice) -> (Option<f64>, Option<f64>, u64) {
         if choice.enabled() {
-            self.record(
-                now,
-                read(),
-                if choice.peak {
-                    CpuMode::Peak
-                } else {
-                    CpuMode::Average
-                },
-                true,
-            )
+            self.record(now, read(), true)
         }
         self.summary(choice)
     }
@@ -149,7 +136,6 @@ mod tests {
                     total: 100 + i * 100,
                     idle: 20 + i.saturating_sub(3) * 100,
                 }),
-                CpuMode::Peak,
                 false,
             )
         }
@@ -177,7 +163,6 @@ mod tests {
             w.record(
                 t + Duration::from_secs(at),
                 Some(Counters { total, idle }),
-                CpuMode::Peak,
                 false,
             )
         }

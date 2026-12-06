@@ -30,8 +30,8 @@ export function plot(root, data, series, options = {}) {
   }
   root.dataset.samples = String(samples);
   canvas.dataset.series = series.map(s => s.key).join(",");
+  const allFailed=!samples&&points.length>0&&points.every(p=>(series.some(s=>s.key==="mean_ms")&&p.sent>0&&p.ok===0)||series.some(s=>p.failed_keys?.includes(s.key)));
   if (!samples) {
-    const allFailed=series.some(s=>s.key==="mean_ms")&&points.length>0&&points.every(p=>p.sent>0&&p.ok===0);
     root.append(h("p",{class:"chart-empty",role:"status"},allFailed?"所选时段 TCP 连接均失败，没有延迟读数":options.empty||"所选时段暂无采样"));
   }
   const value = options.format || (n => String(Math.round(n * 10) / 10));
@@ -42,7 +42,7 @@ export function plot(root, data, series, options = {}) {
     h("li", {}, h("span", {class: "swatch " + item.color + (item.dash ? " dashed" : ""), "aria-hidden": true}), item.label)));
   series.forEach((item,i) => {legend.children[i].firstChild.style.backgroundColor = colors[item.color]});
   root.before(legend);
-  const readout = samples ? chartReadout(root,canvas,data,series,colors,value,options) : null;
+  const readout = samples || allFailed ? chartReadout(root,canvas,data,series,colors,value,options) : null;
   let geometry=null,drag=null;
   const band=h("div",{class:"chart-zoom-band",hidden:true});
   if(options.onZoom){root.append(band);canvas.classList.add("zoom-enabled")}
@@ -63,7 +63,7 @@ export function plot(root, data, series, options = {}) {
     canvas.width = width * scale;
     canvas.height = height * scale;
     ctx.scale(scale, scale);
-    if (!samples) return;
+    if (!samples && !allFailed) return;
     let left = width < 420 ? 45 : 51;
     const right = width - 20;
     const top = 11;
@@ -91,7 +91,7 @@ export function plot(root, data, series, options = {}) {
       ctx.moveTo(left, px);
       ctx.lineTo(right, px);
       ctx.stroke();
-      ctx.fillText(value(amount), left - 7, px);
+      if(samples)ctx.fillText(value(amount), left - 7, px);
     }
     const marks = width > 580 ? 6 : 4;
     ctx.textAlign = "center";

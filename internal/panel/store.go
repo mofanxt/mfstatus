@@ -85,9 +85,13 @@ func openStore(path string, zone *time.Location, metricDays, probeDays int) (*st
 	case 4:
 		upgrade = migrationV5
 	case 5:
+	case 6:
 	default:
 		db.Close()
 		return nil, fmt.Errorf("不能读取数据库版本 %d", version)
+	}
+	if version < 6 {
+		upgrade += migrationV6
 	}
 	if upgrade != "" {
 		tx, err := db.Begin()
@@ -202,6 +206,13 @@ PRAGMA user_version=3;
 const migrationV4 = `
 CREATE TABLE admin_sessions(token_hash BLOB NOT NULL PRIMARY KEY CHECK(length(token_hash)=32), expires_ms INTEGER NOT NULL);
 PRAGMA user_version=4;
+`
+
+// 将旧的自动间隔换成固定的 1 秒，并通知运行中的 Agent。手动设置与历史不受影响。
+const migrationV6 = `
+UPDATE nodes SET settings=json_set(settings,'$.system_sample_seconds',1), config_version=config_version+1
+WHERE coalesce(json_extract(settings,'$.system_sample_seconds'),0)=0;
+PRAGMA user_version=6;
 `
 
 func identifier() string {

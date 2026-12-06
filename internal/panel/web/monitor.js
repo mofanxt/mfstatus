@@ -75,7 +75,7 @@ export function trends(targets,node,now){
 export function level(x,kind){
  if(!Number.isFinite(x))return "unknown";
  const [a,b,c]=kind==="loss"?[0,2,10]:[100,200,400];
- return x<=a?"good":x<=b?"fair":x<=c?"warn":"bad";
+ return kind==="loss"?(x<=a?"good":x<=b?"fair":x<c?"warn":"bad"):(x<a?"good":x<b?"fair":x<c?"warn":"bad");
 }
 export function strip(rows,kind,tz){
  const fmt=new Intl.DateTimeFormat("zh-CN",{timeZone:tz,hour:"2-digit",minute:"2-digit",hour12:false});

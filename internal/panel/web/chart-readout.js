@@ -64,7 +64,8 @@ export function chartReadout(root,canvas,data,series,colors,format,options){
     list.hidden=!point;
     for(const r of rows)r.dd.textContent=point&&Number.isFinite(point[r.s.key])?format(point[r.s.key]):"—";
     const allMissing=point&&rows.every(r=>!Number.isFinite(point[r.s.key]));
-    const message=!point?"该时刻附近没有采样":allMissing?(point.sent>0&&point.ok===0?"本轮连接全部失败，没有延迟读数":"该次上报缺少这些指标"):"";
+    const failed=point?rows.filter(r=>point.failed_keys?.includes(r.s.key)).map(r=>r.s.label):[];
+    const message=!point?"该时刻附近没有采样":point.sent>0&&point.ok===0?"本轮连接全部失败，没有延迟读数":failed.length?failed.join("、")+" 连接全部失败":allMissing?"该次上报缺少这些指标":point.sent>0&&point.ok<point.sent?"部分失败，成功 "+point.ok+" / "+point.sent+" 次":point.mean_ms>=200?"高延迟（本轮平均 ≥200 ms）":"";
     note.hidden=!message;note.textContent=message;
     tip.classList.toggle("tip-columns",!!point&&rows.length>5&&area.width>=300);
     tip.hidden=false;line.hidden=false;canvas.setAttribute("aria-describedby",tip.id);

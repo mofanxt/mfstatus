@@ -78,7 +78,10 @@ func normalizeNode(p *model.NodeSettings) error {
 		seen[name], p.Interfaces[i] = true, name
 	}
 	if p.CPUSampleSeconds == 0 {
-		p.CPUSampleSeconds = 1
+		p.CPUSampleSeconds = model.DefaultSampleSeconds
+	}
+	if p.SystemSampleSeconds == 0 {
+		p.SystemSampleSeconds = model.DefaultSampleSeconds
 	}
 	if p.TaskBatch == 0 {
 		p.TaskBatch = 20
@@ -86,8 +89,8 @@ func normalizeNode(p *model.NodeSettings) error {
 	if p.ProbeConcurrency == 0 {
 		p.ProbeConcurrency = 15
 	}
-	if p.CPUSampleSeconds < 1 || p.CPUSampleSeconds > p.ReportSeconds || p.SystemSampleSeconds < 0 || p.SystemSampleSeconds > p.ReportSeconds {
-		return invalid("采集间隔不能超过上报周期，常规指标填 0 表示自动选择采集间隔")
+	if p.CPUSampleSeconds < 1 || p.CPUSampleSeconds > p.ReportSeconds || p.SystemSampleSeconds < 1 || p.SystemSampleSeconds > p.ReportSeconds {
+		return invalid("CPU 与常规指标的采集间隔应为 1 秒至当前上报周期")
 	}
 	if p.TaskBatch < 1 || p.TaskBatch > 64 || p.ProbeConcurrency < 1 || p.ProbeConcurrency > 32 || p.SortOrder < 0 {
 		return invalid("每批任务、并发或排序超出范围")
@@ -250,7 +253,9 @@ func (s *store) nodes(ctx context.Context, id string, now time.Time) ([]model.No
 		if err := normalizeNode(&n.NodeSettings); err != nil {
 			return nil, err
 		}
-		n.Online = n.Enabled && n.LastSeenMS > 0 && now.UnixMilli()-n.LastSeenMS <= int64(max(90, n.ReportSeconds*3))*1000
+		ttl := int64(max(90, n.ReportSeconds*3)) * 1000
+		n.Online = n.Enabled && n.LastSeenMS > 0 && now.UnixMilli()-n.LastSeenMS <= ttl
+		n.SampleFresh = n.Online && n.Latest != nil && now.UnixMilli()-n.Latest.AtMS <= ttl
 		result = append(result, n)
 	}
 	if err := rows.Err(); err != nil {

@@ -67,7 +67,9 @@ try{
   assert.equal(await at(),new Date(start+100000).toISOString());assert.notEqual(await color(),dark);
   await p.mouse.move(1,1);assert.equal(await tip.count(),0);
   const failed=points.map(r=>({...r,mean_ms:null,max_ms:null,jitter_ms:null,ok:0,loss:100}));
-  await plot(failed);assert.match(await p.locator(".chart-empty").innerText(),/均失败/);await c.hover();assert.equal(await tip.count(),0);
+  await plot(failed);assert.match(await p.locator(".chart-empty").innerText(),/均失败/);
+  await c.focus();await c.press("End");assert.deepEqual(await rows(),["—","—","—"]);assert.match(await tip.innerText(),/全部失败/);await c.press("Escape");
+  await plot([{at_ms:start+10000,r1:null,r2:29,failed_keys:["r1"]}],[{key:"r1",label:"线路甲",color:"blue"},{key:"r2",label:"线路乙",color:"teal"}]);await c.focus();await c.press("End");assert.deepEqual(await rows(),["—","29 ms"]);assert.match(await tip.innerText(),/线路甲 连接全部失败/);
   await plot(failed,[{key:"loss",label:"TCP 连接失败率",color:"amber"}],"%");await c.focus();await c.press("End");assert.deepEqual(await rows(),["100%"]);
   await plot([],series);await c.hover();assert.match(await p.locator(".chart-empty").innerText(),/暂无采样/);assert.equal(await tip.count(),0);
   const curves=Array.from({length:24},(_,i)=>({key:"s"+i,label:"来源 "+(i+1),color:"blue"}));

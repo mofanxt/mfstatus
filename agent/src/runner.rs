@@ -170,11 +170,11 @@ pub async fn run(cfg: Config, client: Client) -> Result<()> {
                 }
                 settings = next;
             }
-            _ = tokio::time::sleep_until(if settings.choice("cpu").peak{due.min(cpu_due).min(sys_wake)}else{due.min(sys_wake)}) => {
+            _ = tokio::time::sleep_until(if settings.choice("cpu").enabled(){due.min(cpu_due).min(sys_wake)}else{due.min(sys_wake)}) => {
                 let now = Instant::now();
                 let stamp=unix_ms();
-                if settings.choice("cpu").peak && now>=cpu_due {
-                    cpu.tick_peak(now.into_std());
+                if settings.choice("cpu").enabled() && now>=cpu_due {
+                    cpu.tick(now.into_std());
                     cpu_due+=Duration::from_secs(settings.cpu_sample_seconds);
                     if cpu_due<=now{cpu_due=now+Duration::from_secs(settings.cpu_sample_seconds);}
                 }
@@ -190,6 +190,8 @@ pub async fn run(cfg: Config, client: Client) -> Result<()> {
                     sys_due=now+Duration::from_secs(sys_interval);
                 }
                 if let Some((peak,avg,covered))=summary {
+                    // 边界已读过 CPU，下个窗口从这里开始计算采集间隔。
+                    cpu_due=due+Duration::from_secs(settings.cpu_sample_seconds);
                     let mut sample=cached.clone();
                     sample.at_ms=stamp;sample.cpu_peak=peak;sample.cpu_avg=avg;sample.cpu_covered_ms=covered;
                     sys_window.finish(&mut sample,&settings);

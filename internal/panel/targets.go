@@ -255,21 +255,32 @@ func (s *store) deleteTarget(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
-func (s *store) latestProbes(ctx context.Context) ([]model.Probe, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.target_id,p.node_id,p.revision,p.at_ms,p.sent,p.ok,p.mean_ms,p.min_ms,p.max_ms,p.jitter_ms
-	  FROM assignments a JOIN targets t ON a.target_id=t.id
+// 最新结果的有效期包含来源上报间隔及单轮探测可能耗费的时间。
+type latestProbe struct {
+	model.Probe
+	FreshForMS int64 `json:"fresh_for_ms"`
+}
+
+func (s *store) latestProbes(ctx context.Context) ([]latestProbe, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.target_id,p.node_id,p.revision,p.at_ms,p.sent,p.ok,p.mean_ms,p.min_ms,p.max_ms,p.jitter_ms,
+      coalesce(json_extract(n.settings,'$.report_seconds'),30), coalesce(json_extract(t.settings,'$.interval_seconds'),60),
+      coalesce(json_extract(t.settings,'$.attempts'),8), coalesce(json_extract(t.settings,'$.attempt_gap_ms'),200), coalesce(json_extract(t.settings,'$.timeout_ms'),5000)
+      FROM assignments a JOIN targets t ON a.target_id=t.id JOIN nodes n ON n.id=a.node_id
 	  JOIN probes p ON p.target_id=a.target_id AND p.node_id=a.node_id AND p.revision=t.revision
 	    AND p.at_ms=(SELECT max(b.at_ms) FROM probes b WHERE b.target_id=a.target_id AND b.node_id=a.node_id AND b.revision=t.revision)`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := []model.Probe{}
+	result := []latestProbe{}
 	for rows.Next() {
-		var p model.Probe
-		if err := rows.Scan(&p.TargetID, &p.NodeID, &p.Revision, &p.AtMS, &p.Sent, &p.OK, &p.MeanMS, &p.MinMS, &p.MaxMS, &p.JitterMS); err != nil {
+		var p latestProbe
+		var report, cycle, attempts, gap, timeout int64
+		if err := rows.Scan(&p.TargetID, &p.NodeID, &p.Revision, &p.AtMS, &p.Sent, &p.OK, &p.MeanMS, &p.MinMS, &p.MaxMS, &p.JitterMS, &report, &cycle, &attempts, &gap, &timeout); err != nil {
 			return nil, err
 		}
+		roundMS := (attempts+1)*timeout + (attempts-1)*gap
+		p.FreshForMS = max(180000, 3*max(cycle*1000, roundMS)+report*1000)
 		result = append(result, p)
 	}
 	return result, rows.Err()

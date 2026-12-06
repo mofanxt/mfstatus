@@ -60,7 +60,7 @@ impl Default for Policy {
             report_seconds: 30,
             poll_seconds: 60,
             cpu_sample_seconds: 1,
-            system_sample_seconds: 0,
+            system_sample_seconds: 1,
             task_batch: 20,
             probe_concurrency: 4,
             interfaces: None,
@@ -88,13 +88,8 @@ impl Policy {
         }
     }
     pub fn system_interval(&self) -> u64 {
-        if self.system_sample_seconds > 0 {
-            self.system_sample_seconds
-        } else if self.aggregations.is_some() {
-            (self.report_seconds / 3).clamp(1, 10)
-        } else {
-            self.report_seconds
-        }
+        // 兼容旧策略的 0。改变上报间隔不改变默认采集频率。
+        self.system_sample_seconds.max(1)
     }
 }
 #[derive(Clone, Deserialize)]
@@ -197,4 +192,41 @@ pub struct Report<'a> {
     pub applied_version: i64,
     pub samples: &'a [Sample],
     pub probes: &'a [Probe],
+}
+
+#[cfg(test)]
+mod cadence_tests {
+    use super::*;
+    #[test]
+    fn cadence_is_independent_of_report_and_poll() {
+        for seconds in [10, 30, 120, 3600] {
+            let p: Policy =
+                serde_json::from_value(serde_json::json!({"report_seconds": seconds})).unwrap();
+            assert_eq!(
+                (p.cpu_sample_seconds, p.system_interval(), p.poll_seconds),
+                (1, 1, 60)
+            );
+            let manual = Policy {
+                system_sample_seconds: 7,
+                cpu_sample_seconds: 3,
+                ..p.clone()
+            };
+            assert_eq!(
+                (
+                    manual.cpu_sample_seconds,
+                    manual.system_interval(),
+                    manual.report_seconds
+                ),
+                (3, 7, seconds)
+            );
+            assert_eq!(
+                Policy {
+                    system_sample_seconds: 0,
+                    ..p
+                }
+                .system_interval(),
+                1
+            );
+        }
+    }
 }

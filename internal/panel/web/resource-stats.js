@@ -21,7 +21,7 @@ export function readingRows(rows,format){
 }
 export const pair=(s,key,format,policy)=>readingRows(readings(s,key,policy),format);
 export function totalRows(nodes,key,mean=false){
- const source=nodes.flatMap(n=>readings(n.latest,key,n.aggregations)),rows=[];
+ const source=nodes.filter(n=>n.sample_fresh!==false).flatMap(n=>readings(n.latest,key,n.aggregations)),rows=[];
  for(const [mode,name] of [...modes,["legacy","旧采样"]]){
   const values=source.filter(x=>x[0]===mode&&Number.isFinite(x[2])).map(x=>x[2]);
   if(values.length)rows.push([mode,name,values.reduce((a,b)=>a+b,0)/(mean?values.length:1)]);

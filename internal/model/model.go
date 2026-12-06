@@ -1,6 +1,7 @@
 package model
 
 const (
+	DefaultSampleSeconds = 1
 	DefaultReportSeconds = 30
 	DefaultPollSeconds   = 60
 	MaxBatch             = 24
@@ -41,6 +42,7 @@ type Node struct {
 	AppliedVersion int64    `json:"applied_version"`
 	LastSeenMS     int64    `json:"last_seen_ms"`
 	Online         bool     `json:"online"`
+	SampleFresh    bool     `json:"sample_fresh"`
 	Latest         *Sample  `json:"latest"`
 	Host           HostInfo `json:"host"`
 }

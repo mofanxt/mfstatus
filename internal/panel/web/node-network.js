@@ -1,3 +1,4 @@
+import {probeStatus,latencyText} from "./probe-state.js";
 import {h,btn,notice} from "./forms.js";
 import {icon,num,pct,combineProbes,networkSeries,level} from "./monitor.js";
 
@@ -22,7 +23,7 @@ function overlay(items){
  const from=Math.min(...items.map(x=>x.ds.from_ms)),to=Math.max(...items.map(x=>x.ds.to_ms)),step=Math.max(...items.map(x=>x.ds.step_ms)),points=new Map();
  for(const {key,ds} of items){
    const bins=new Map();for(const p of ds.points){const t=Math.max(from,Math.floor(p.at_ms/step)*step);if(!bins.has(t))bins.set(t,[]);bins.get(t).push(p)}
-   for(const [at_ms,samples] of bins){const p=points.get(at_ms)||{at_ms},v=combineProbes(samples);p[key]=v.latency;p[key+"_loss"]=v.loss;points.set(at_ms,p)}
+   for(const [at_ms,samples] of bins){const p=points.get(at_ms)||{at_ms},v=combineProbes(samples);p[key]=v.latency;p[key+"_loss"]=v.loss;if(v.sent&&v.ok===0)(p.failed_keys??=[]).push(key);points.set(at_ms,p)}
  }
  return {from_ms:from,to_ms:to,step_ms:step,points:[...points.values()].sort((a,b)=>a.at_ms-b.at_ms)};
 }
@@ -56,11 +57,13 @@ export function nodeNetwork(main,n,data,targets,signal,api){
  const root=h("section",{class:"panel node-trends"},side,body);main.append(root);
  function updateRows(){
   if(!root.isConnected)return;
-  const order=[...targets];if(state.sorted)order.sort((a,b)=>(rows.get(b.id)?.summary?.loss??-1)-(rows.get(a.id)?.summary?.loss??-1)||(rows.get(b.id)?.summary?.latency??-1)-(rows.get(a.id)?.summary?.latency??-1));
+  const status=t=>{const p=data.probes.find(v=>v.node_id===n.id&&v.target_id===t.id);return probeStatus(n,t,p,data.now_ms)};
+  const severity=t=>({不可用:5,部分失败:4,高延迟:3,数据过期:2,节点离线:2}[status(t).label]||0);
+  const order=[...targets];if(state.sorted)order.sort((a,b)=>severity(b)-severity(a)||(rows.get(b.id)?.summary?.loss??-1)-(rows.get(a.id)?.summary?.loss??-1)||(rows.get(b.id)?.summary?.latency??-1)-(rows.get(a.id)?.summary?.latency??-1));
   list.replaceChildren(...order.map(t=>{const item=rows.get(t.id),c=item?.summary,j=item?.jitter,mark=scope.compare?scope.ids.has(t.id):scope.id===t.id;
-    const dots=item?item.strip:Array(24).fill(null),stamp=item?.stamp;
-    return h("tr",{"data-chosen":String(mark)},h("td",{},h("div",{class:"target-name"},scope.compare?h("input",{type:"checkbox","aria-label":"对比 "+t.name,checked:mark,onchange:()=>toggleTarget(t)}):null,btn(t.name,()=>toggleTarget(t),"table-select",{"aria-pressed":String(mark)}),h("small",{},"TCPing"),h("strong",{},ms(c?.latency))),
-      h("div",{class:"target-readings"},h("span",{},c?.sent?"丢包 "+pct(c.loss)+" · 抖动 "+ms(j):item?"当前范围无数据":"读取中…"),h("div",{class:"quality-strip"},dots.map((v,i)=>h("span",{class:"segment "+(v?.loss>=10?"bad":level(v?.latency,"latency")),title:(stamp?stamp(i)+" · ":"")+(v?.sent?ms(v.latency)+" · 丢包 "+pct(v.loss):"无采样")}))))));
+    const dots=item?item.strip:Array(24).fill(null),stamp=item?.stamp,live=status(t);
+    return h("tr",{"data-chosen":String(mark)},h("td",{},h("div",{class:"target-name"},scope.compare?h("input",{type:"checkbox","aria-label":"对比 "+t.name,checked:mark,onchange:()=>toggleTarget(t)}):null,btn(t.name,()=>toggleTarget(t),"table-select",{"aria-pressed":String(mark)}),h("small",{},"TCPing"),h("span",{class:"probe-status "+live.style,title:"最近一轮的当前状态"},live.label),h("strong",{title:"所选时段平均延迟"},c?latencyText(c,ms,"—"):"—")),
+      h("div",{class:"target-readings"},h("span",{},c?.sent?"时段丢包 "+pct(c.loss)+" · 抖动 "+ms(j):item?"当前范围无数据":"读取中…"),h("div",{class:"quality-strip"},dots.map((v,i)=>h("span",{class:"segment "+(v?.loss>=10?"bad":level(v?.latency,"latency")),title:(stamp?stamp(i)+" · ":"")+(v?.sent?ms(v.latency)+" · 丢包 "+pct(v.loss):"无采样")}))))));
   }));
  }
  updateRows();

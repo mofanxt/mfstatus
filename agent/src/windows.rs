@@ -142,6 +142,7 @@ mod tests {
     fn unequal_intervals_and_real_zero() {
         let mut p = Policy {
             aggregations: Some(BTreeMap::new()),
+            system_sample_seconds: 10,
             ..Policy::default()
         };
         p.aggregations.as_mut().unwrap().insert(

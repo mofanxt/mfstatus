@@ -1,5 +1,6 @@
 import {pair,primary,readingRows,totalRows,resourceChart,choice,aggregationFields,aggregationValues} from "./resource-stats.js";
-import {icon,resourceSeries} from "./monitor.js";
+import {probeStatus,targetStatus,probeCounts} from "./probe-state.js";
+import {icon,resourceSeries,combineProbes} from "./monitor.js";
 import {region,flag} from "./country.js";
 import {h, btn, field, toggle, fieldset, showDialog, table, cell, notice, integer} from "./forms.js";
 import {plot, clearCharts} from "./charts.js";
@@ -22,7 +23,7 @@ const shortTime = at => at > 0 ? new Intl.DateTimeFormat("zh-CN", {
 }).format(at) : "—";
 const path = (...parts) => "/api/" + parts.map(encodeURIComponent).join("/");
 const groupName = n => state.groups.find(g => g.id === n.group_id)?.name || "未分组";
-const active = n => n.online ? n.latest : null;
+const active = n => n.sample_fresh ? n.latest : null;
 const cpuModeText = mode => [mode.peak&&"峰值",mode.average&&"平均值"].filter(Boolean).join("和")||"未启用";
 let refreshing = false;
 let loggedIn = false;
@@ -85,11 +86,13 @@ async function refresh(quiet = false) {
   refreshing = true;
   try {
     const payload = await api("/api/overview");
+    document.querySelector("#admin-connection").hidden=true;
     Object.assign(state, payload);
     const known = new Set(state.nodes.map(n => n.id));
     for (const id of state.selected) if (!known.has(id)) state.selected.delete(id);
     if (!quiet || !modal.open) render();
   } catch (err) {
+    if(loggedIn&&state.now_ms){const warn=document.querySelector("#admin-connection");warn.textContent="实时更新暂时失败，显示上次成功读取的数据（"+timestamp(state.now_ms)+"）。";warn.hidden=false}
     if (loggedIn && !quiet) {
       if (!state.now_ms) main.replaceChildren(h("p", {class: "empty error"}, err.message));
       else notice(err.message, true);
@@ -135,6 +138,7 @@ function warnings() {
   return state.nodes.flatMap(n => {
     const result = [];
     if (n.enabled && n.last_seen_ms && !n.online) result.push({n, title: "节点离线", text: timestamp(n.last_seen_ms), style: "offline"});
+    if(n.online&&!n.sample_fresh)result.push({n,title:"资源采样过期",text:timestamp(n.latest?.at_ms),style:"warning"});
     return result;
   }).sort((a, b) => a.style.localeCompare(b.style));
 }
@@ -179,7 +183,7 @@ function meter(n, danger = 85) {
 
 function dashboard() {
   const live = state.nodes.filter(n => n.online);
-  const cpu=n=>primary(n.latest,"cpu",n.aggregations);
+  const cpu=n=>primary(active(n),"cpu",n.aggregations);
   const peaks=live.filter(n=>Number.isFinite(cpu(n))).sort((a,b)=>cpu(b)-cpu(a));
   const alerts = warnings();
   const focus = state.nodes.find(n => n.id === state.focus) || peaks[0] || state.nodes[0];
@@ -189,11 +193,16 @@ function dashboard() {
   const metricPick=h("select",{"aria-label":"资源趋势指标",onchange:e=>{state.dashboardMetric=e.target.value;render()}},Object.entries(resourceSeries).map(([k,[title]])=>h("option",{value:k,selected:k===metric},title)));
   const trend = chartPanel("资源趋势", h("div", {class: "actions"}, pick,metricPick,
     rangePicker(state.hours, state.metric_days, hours => { state.hours = hours; render(); })), focus ? (metric==="cpu"?"CPU · "+cpuModeText(choice(focus.aggregations,"cpu")):resourceSeries[metric][0]) : null);
-  const watch = h("section", {class: "panel"}, panelHeader("需关注", h("span", {class: "note"}, alerts.length + " 项")),
-    h("div", {class: "panel-body"}, alerts.length ? h("ul", {class: "watch-list"}, alerts.slice(0, 6).map(item =>
-      h("li", {}, h("a", {href: "#nodes/" + item.n.id}, h("span", {class: "dot " + item.style, "aria-hidden": true}),
-        h("span", {class: "watch-label"}, item.n.name, h("small", {}, item.title)),
-        h("span", {class: "watch-detail"}, item.text))))) : h("p", {class: "empty compact"}, "暂无待处理状态")));
+  const watch=h("section",{class:"panel"});
+  function paintWatch(list,loading=false,error=false){
+    if(!watch.isConnected)return;
+    const label=loading?"检查线路…":error?"线路读取失败":list.length+" 项";
+    watch.replaceChildren(panelHeader("需关注",h("span",{class:"note"},label)),h("div",{class:"panel-body"},
+      list.length?h("ul",{class:"watch-list"},list.slice(0,6).map(item=>h("li",{},h("a",{href:item.to||"#nodes/"+item.n.id,onclick:()=>{if(item.to)state.probeSource=item.n.id}},
+       h("span",{class:"dot "+item.style,"aria-hidden":true}),h("span",{class:"watch-label"},item.n.name,h("small",{},item.title)),h("span",{class:"watch-detail"},item.text))))):
+       h("p",{class:"empty compact"},loading?"正在检查最近一轮探测…":error?"暂时无法核对线路状态。":"暂无待处理状态"),
+      list.length>6?h("a",{href:"#network",class:"button small"},"查看监控目标"):null));
+  }
   const root = [
     pageHeader("监控总览", timestamp(state.now_ms) + " 更新 · " + state.timezone, [btn("＋ 添加节点", () => nodeForm(), "primary")]),
     stats(stat("在线节点", live.length + " / " + state.nodes.length, "按最近一次上报判定", "good"),
@@ -206,6 +215,19 @@ function dashboard() {
   ];
   main.replaceChildren(root[0], root[1], root[2], root[3]);
   loadTrend(trend.chart, focus, state.hours, metric);
+  paintWatch(alerts,true);
+  Promise.all([api("/api/targets"),api("/api/probes/latest")]).then(([targets,points])=>{
+    if(!watch.isConnected)return;
+    const by=new Map(points.map(p=>[p.target_id+"/"+p.node_id,p])),issues=[];
+    for(const t of targets.filter(t=>t.enabled))for(const n of state.nodes.filter(n=>n.online&&t.node_ids?.includes(n.id))){
+      const p=by.get(t.id+"/"+n.id),s=probeStatus(n,t,p,state.now_ms);
+      if(!["不可用","部分失败","高延迟","数据过期"].includes(s.label))continue;
+      const text=s.live?(fixed(p.mean_ms," ms")+" · 失败 "+percent(100*(p.sent-p.ok)/p.sent)):"最近探测 "+shortTime(p.at_ms);
+      issues.push({n,title:t.name+" · "+s.label,style:s.style,text,to:"#network/"+t.id});
+    }
+    issues.sort((a,b)=>Number(b.style==="offline")-Number(a.style==="offline"));
+    paintWatch([...alerts,...issues]);
+  }).catch(()=>paintWatch(alerts,false,true));
 }
 
 function nodeTable(nodes, manage) {
@@ -309,8 +331,8 @@ function batchDialog() {
 }
 
 const policyFields=[
-  ["cpu_sample_seconds","CPU 峰值采集（秒）",1,1,3600],
-  ["system_sample_seconds","常规指标采集（秒，0 自动）",0,0,3600],
+  ["cpu_sample_seconds","CPU 采集间隔（秒）",1,1,3600],
+  ["system_sample_seconds","其他资源采集间隔（秒）",1,1,3600],
   ["task_batch","每批最多派发的探测任务",20,1,64],
   ["probe_concurrency","最多同时探测的目标",15,1,32],
 ];
@@ -340,6 +362,7 @@ function nodeForm(n) {
       field("监控上报（秒）", "report_seconds", {value: n?.report_seconds ?? 30, type: "number", min: 10, max: 3600, required: true}),
       field("任务轮询（秒）", "poll_seconds", {value: n?.poll_seconds ?? 60, type: "number", min: 10, max: 3600, required: true}),
       field("网速接口（逗号分隔）", "interfaces", {value: n?.interfaces?.join(", ") || "", placeholder: "自动选择默认路由接口"})),
+    h("p",{class:"note"},"CPU 和其他资源在本机分别采集，默认每秒一次。监控上报单独设置，默认每 30 秒上传一个窗口。"),
     fieldset("采集与任务", ...advanced(n)),
     aggregationFields(n?.aggregations),
     fieldset("国家与可见范围",field("国家或地区代码", "country", {value:n?.country_override, maxlength:2,placeholder:"自动识别，可手动填写 CN、HK 等"}),
@@ -412,12 +435,14 @@ function detail(id) {
           await refresh();
         } catch (err) { notice(err.message, true); }
       }, "danger")], h("a", {href: "#nodes", class: "back"}, "← 节点列表")),
+    ...(n.latest&&!n.sample_fresh?[h("p",{class:"offline-note"},(n.online?"资源采样已过期":"节点"+(!n.enabled?"停用":"离线"))+"，下方显示最后采样及历史。")]:[]),
     h("div", {class: "detail-meta"},
       h("span", {}, "系统 ", h("strong", {}, n.host.system || "—")),
       h("span", {}, "内核 ", h("strong", {}, n.host.kernel || "—")),
       h("span", {}, "架构 ", h("strong", {}, n.host.arch || "—")),
       h("span", {}, "Agent ", h("strong", {}, n.host.version || "—")),
       h("span", {}, "策略 ", h("strong", {}, "v" + n.applied_version + " / v" + n.config_version)),
+      h("span", {}, "CPU / 其他资源采集 ", h("strong", {}, n.cpu_sample_seconds+" s / "+n.system_sample_seconds+" s")),
       h("span", {}, "上报 / 轮询 ", h("strong", {}, n.report_seconds + " s / " + n.poll_seconds + " s"))),
     stats(stat("CPU 使用率",pair(last,"cpu",percent,n.aggregations),
       (last?.cpu_covered_ms / 1000 || 0).toFixed(0) + " 秒有效采样", "peak"),
@@ -464,15 +489,15 @@ async function network(id) {
     if (!content.isConnected) return;
     if (!id) {
       const records=targets.map(t=>{
-        const recent=latest.filter(p=>p.target_id===t.id),round=recent.filter(p=>t.enabled&&state.now_ms-p.at_ms<=Math.max(180,t.interval_seconds*3)*1000);
-        const sent=round.reduce((s,p)=>s+p.sent,0),ok=round.reduce((s,p)=>s+p.ok,0);
-        const mean=ok?round.reduce((s,p)=>s+(p.mean_ms||0)*p.ok,0)/ok:null;
-        const status=t.enabled?(sent?(ok===sent?"正常":ok?"部分失败":"失败"):"待采样"):"停用";
+        const recent=latest.filter(p=>p.target_id===t.id);
+        const states=state.nodes.filter(n=>t.node_ids?.includes(n.id)).map(n=>{const p=recent.find(v=>v.node_id===n.id);return {p,s:probeStatus(n,t,p,state.now_ms)}});
+        const q=combineProbes(states.filter(v=>v.s.live).map(v=>v.p)),{sent,ok,latency:mean}=q;
+        const agg=targetStatus(t,states.map(v=>v.s)),status=agg.label;
         const last=recent.reduce((v,p)=>Math.max(v,p.at_ms),0),success=sent?100*ok/sent:null;
         const address=(t.host.includes(":")?"["+t.host+"]":t.host)+":"+t.port;
         const addressCell=h("span",{class:"address-cell"},h("span",{class:"mono",title:address},address),btn(icon("copy"),async()=>{try{await navigator.clipboard.writeText(address);notice("已复制目标地址")}catch{notice("可选中地址复制",true)}},"copy-address",{"aria-label":"复制 "+t.name+" 的地址"}));
         return {t,status,name:t.name,mean,success,last,row:h("tr",{},cell(h("a",{href:"#network/"+t.id},t.name)),cell(h("span",{class:"operator-cell"},opName(t),t.operator?null:h("small",{},"自动"))),cell(addressCell),cell(t.region),cell(h("span",{class:"tag"},"TCPing")),cell((t.node_ids?.length||0)+" 节点"),
-          cell(status),cell(fixed(mean," ms")),cell(percent(success)),cell(shortTime(last)),cell(h("div",{class:"actions"},btn("编辑",()=>targetForm(t),"small"),h("a",{href:"#network/"+t.id,class:"button small"},"查看"))))};
+          cell(h("span",{title:probeCounts(states.map(v=>v.s))},badge(status,agg.style))),cell(fixed(mean," ms")),cell(percent(success)),cell(shortTime(last)),cell(h("div",{class:"actions"},btn("编辑",()=>targetForm(t),"small"),h("a",{href:"#network/"+t.id,class:"button small"},"查看"))))};
       });
       const grid=h("div"),counter=h("span",{class:"tag"}),pages=h("footer",{class:"table-pages"});
       const draw=()=>{
@@ -490,7 +515,7 @@ async function network(id) {
       };
       const filter=(label,options,key)=>h("select",{"aria-label":label,onchange:e=>{state[key]=e.target.value;state.targetPage=1;draw()}},["",...options].map(v=>h("option",{value:v,selected:v===state[key]},v||label)));
       const bar=h("div",{class:"target-filter"},h("input",{type:"search",value:state.targetSearch,"aria-label":"搜索目标",placeholder:"搜索目标名称或地址…",oninput:e=>{state.targetSearch=e.target.value;state.targetPage=1;draw()}}),
-        filter("全部分组",[...new Set(targets.map(t=>t.region))].filter(Boolean),"targetRegion"),filter("全部运营商",[...new Set(targets.map(opName))],"targetOperator"),filter("全部状态",["正常","部分失败","失败","待采样","停用"],"targetState"),
+        filter("全部分组",[...new Set(targets.map(t=>t.region))].filter(Boolean),"targetRegion"),filter("全部运营商",[...new Set(targets.map(opName))],"targetOperator"),filter("全部状态",["正常","高延迟","部分失败","不可用","部分无数据","数据过期","节点离线","待采样","待接入","无当前数据","未分配","停用"],"targetState"),
         h("select",{"aria-label":"每页目标数",onchange:e=>{state.targetPageSize=Number(e.target.value);state.targetPage=1;draw()}},[5,20,50,100].map(n=>h("option",{value:n,selected:n===state.targetPageSize},n+" 条/页"))));
       content.replaceChildren(h("section",{class:"panel target-panel"},panelHeader("监控目标列表",actions()),
         h("div",{class:"target-counts"},h("strong",{},"全部",counter),h("span",{},"TCPing",h("small",{class:"tag"},targets.length))),bar,grid,pages));draw();return;
@@ -517,11 +542,9 @@ async function network(id) {
     const loss = chartPanel("连接失败率");
     const rows = sampleNodes.map(n => {
       const p = results.get(n.id);
-      const fresh = p && state.now_ms - p.at_ms <= Math.max(180, chosen.interval_seconds * 3 + n.report_seconds) * 1000;
-      const status = chosen.enabled ? !p ? badge("待采样", "pending") : !fresh ? badge("数据过期", "warning") :
-        p.ok === p.sent ? badge("正常", "online") : p.ok > 0 ? badge("部分失败", "warning") : badge("失败", "offline") : badge("停用");
-      return h("tr", {}, cell(nodeLink(n)), cell(status), cell(fixed(p?.mean_ms, " ms"), "numeric"),
-        cell(fixed(p?.jitter_ms, " ms"), "numeric"), cell(p ? percent(100 * (p.sent - p.ok) / p.sent) : "—", "numeric"),
+      const st=probeStatus(n,chosen,p,state.now_ms),current=st.live?p:null;
+      return h("tr", {}, cell(nodeLink(n)), cell(badge(st.label,st.style)), cell(fixed(current?.mean_ms, " ms"), "numeric"),
+        cell(fixed(current?.jitter_ms, " ms"), "numeric"), cell(current ? percent(100 * (current.sent - current.ok) / current.sent) : "—", "numeric"),
         cell(p ? timestamp(p.at_ms) : "—", "numeric"));
     });
     content.replaceChildren(

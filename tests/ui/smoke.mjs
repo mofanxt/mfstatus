@@ -44,7 +44,7 @@ try{
   assert.equal(await page.locator(".monitor-card").count(),nodeCount);
   const cards=await page.locator(".monitor-card").evaluateAll(rows=>rows.map(el=>({id:el.dataset.node,fields:Object.fromEntries([...el.querySelectorAll("[data-field]")].map(x=>[x.dataset.field,x.querySelector(".window-readings")?Object.fromEntries([...x.querySelectorAll("[data-stat]")].map(y=>[y.dataset.stat,y.querySelector("strong").textContent.trim().replace(/\s+/g," ")])):x.querySelector("strong").textContent.trim()])),strips:[...el.querySelectorAll(".quality-strip")].map(x=>x.children.length)})));
   for(const card of cards){
-    const n=status.nodes.find(n=>n.id===card.id),s=n.online?n.latest:null;
+    const n=status.nodes.find(n=>n.id===card.id),s=n.sample_fresh?n.latest:null;
     for(const [name,key,group,fmt] of [["cpu","cpu","cpu",v=>ratio(v,2)],["mem","mem","memory",v=>ratio(v,2)],["disk","disk_percent","storage",v=>ratio(v,1)],["swap","swap","swap",pct],["down","rx_bps","bandwidth",speed],["up","tx_bps","bandwidth",speed],["read","disk_read_bps","disk_io",io],["write","disk_write_bps","disk_io",io]]){
       const flags=n.aggregations[group],observed=key==="cpu"?{peak:s?.cpu_peak,average:s?.cpu_avg}:s?.stats?.[key],expected={};
       if(flags.peak||flags.average){
@@ -54,9 +54,11 @@ try{
       assert.deepEqual(card.fields[name],expected,name);
     }
     const ts=status.targets.filter(t=>t.node_ids.includes(n.id));
-    const samples=status.probes.filter(p=>p.node_id===n.id&&ts.some(t=>t.id===p.target_id&&status.now_ms-p.at_ms<1000*Math.max(180,t.interval_seconds*3)));
+    const recent=status.probes.filter(p=>p.node_id===n.id&&ts.some(t=>t.id===p.target_id));
+    const samples=recent.filter(p=>n.online&&status.now_ms-p.at_ms<=p.fresh_for_ms);
+    const missing=!ts.length?"暂无":!n.enabled?"停用":!n.last_seen_ms?"待接入":!n.online?"节点离线":recent.length===ts.length?"数据过期":recent.length?"无当前数据":"待采样";
     let sent=0,ok=0,weighted=0;for(const r of samples){sent+=r.sent;ok+=r.ok;if(r.ok)weighted+=r.ok*r.mean_ms}
-    assert.equal(card.fields.latency,ok?number(weighted/ok,0)+" ms":"暂无");assert.equal(card.fields.loss,sent?pct((sent-ok)*100/sent):"暂无");assert.deepEqual(card.strips,[24,24]);
+    assert.equal(card.fields.latency,ok?number(weighted/ok,0)+" ms":sent?"不可用":missing);assert.equal(card.fields.loss,sent?pct((sent-ok)*100/sent):missing);assert.deepEqual(card.strips,[24,24]);
   }
   const first=page.locator(".monitor-card").first(),cardRect=await first.boundingBox();
   const chosen=status.nodes.find(n=>n.name===process.env.MFSTATUS_VERIFY_NODE)||status.nodes[0];
@@ -66,10 +68,12 @@ try{
   if(monitored){
     const t=status.targets.find(t=>t.node_ids.includes(monitored.id)),card=page.locator('.monitor-card[data-node="'+monitored.id+'"]');
     await card.locator("summary").click();await card.getByLabel("卡片探测目标").selectOption(t.id);
-    const probe=status.probes.find(p=>p.node_id===monitored.id&&p.target_id===t.id&&status.now_ms-p.at_ms<1000*Math.max(180,t.interval_seconds*3));
+    const previous=status.probes.find(p=>p.node_id===monitored.id&&p.target_id===t.id);
+    const probe=previous&&monitored.online&&status.now_ms-previous.at_ms<=previous.fresh_for_ms?previous:null;
+    const missing=!monitored.enabled?"停用":!monitored.last_seen_ms?"待接入":!monitored.online?"节点离线":previous?"数据过期":"待采样";
     assert.equal(await card.locator('[data-field="latency"] .reading-label small').textContent(),t.name);
-    assert.equal(await card.locator('[data-field="latency"] strong').textContent(),probe?.ok?number(probe.mean_ms,0)+" ms":"暂无");
-    assert.equal(await card.locator('[data-field="loss"] strong').textContent(),probe?.sent?pct(100*(probe.sent-probe.ok)/probe.sent):"暂无");
+    assert.equal(await card.locator('[data-field="latency"] strong').textContent(),probe?.ok?number(probe.mean_ms,0)+" ms":probe?"不可用":missing);
+    assert.equal(await card.locator('[data-field="loss"] strong').textContent(),probe?.sent?pct(100*(probe.sent-probe.ok)/probe.sent):missing);
     const caps=await card.locator(".quality-strip span").evaluateAll(els=>els.map(e=>e.title));
     assert.equal(caps.length,48);assert(caps.every(s=>/^\d{2}:\d{2} · .+/.test(s)),"每小时色条应有时间和读数或缺测说明");
     await card.locator("summary").click();await card.getByLabel("卡片探测目标").selectOption("");
@@ -105,7 +109,7 @@ try{
   }
   await go("/admin#overview");await heading("资源趋势");await page.getByLabel("资源趋势指标").selectOption("net");await page.waitForSelector('canvas[aria-label="网络带宽"]');
   await go("/admin#nodes");await heading("节点列表");await page.getByLabel("搜索节点",{exact:true}).fill(chosen.name);await page.locator("#node-rows tbody tr").first().getByRole("button",{name:"编辑",exact:true}).click();
-  for(const label of ["监控上报（秒）","任务轮询（秒）","CPU 峰值","CPU 平均值","网络带宽 峰值","网络带宽 平均值","CPU 峰值采集（秒）","每批最多派发的探测任务","国家或地区代码"])await page.getByLabel(label,{exact:true}).waitFor();await press("取消");
+  for(const label of ["监控上报（秒）","任务轮询（秒）","CPU 峰值","CPU 平均值","网络带宽 峰值","网络带宽 平均值","CPU 采集间隔（秒）","每批最多派发的探测任务","国家或地区代码"])await page.getByLabel(label,{exact:true}).waitFor();await press("取消");
   await go("/admin#nodes/"+chosen.id);await heading("资源历史");await page.waitForFunction(()=>document.querySelectorAll(".chart-grid canvas").length===8);await heading("磁盘与挂载点");await heading("网络接口");
   await go("/admin#groups");await heading("节点分组");assert.equal(await page.locator("tbody tr").count(),overview.groups.length);
   await go("/admin#sources");await heading("来源节点");assert.equal(await page.locator("tbody tr").count(),nodeCount);

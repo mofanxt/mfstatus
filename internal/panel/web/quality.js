@@ -1,3 +1,4 @@
+import {probeStatus} from "./probe-state.js";
 import {h,btn,showDialog,table,cell} from "./forms.js";
 import {icon,num,pct} from "./monitor.js";
 import {flag} from "./country.js";
@@ -28,13 +29,13 @@ function marks(values,ds,tz,select,chosen){
  const hourFmt=new Intl.DateTimeFormat("en-GB",{timeZone:tz,hour:"2-digit",hourCycle:"h23"});
  return h("div",{class:"q-marks","aria-label":"质量走势"},values.map(([sent,ok,total,weight],i)=>{
    const t=ds.from_ms+i*ds.step_ms,lat=weight?total/weight:null,loss=sent?100*(sent-ok)/sent:null,hr=Number(hourFmt.format(t));
-   const title=time.format(t)+" · "+(sent?ms(lat)+" · 丢包 "+pct(loss):"无采样");
+   const title=time.format(t)+" · "+(sent?(ok?ms(lat):"不可用")+" · 丢包 "+pct(loss):"无采样");
    return btn("",()=>select(i),"q-mark q-"+grade(lat,loss)+(settings.evening&&((ds.step_ms>=86400000&&sent)||hr>=20)?" evening":"")+(chosen===i?" selected":""),{title,"aria-label":title,tabindex:"-1"});
  }));
 }
 function reading(v,fallback){
  if(!v.sent)return h("span",{class:"q-missing"},fallback||"—");
- return h("span",{class:"q-reading q-"+grade(v.mean,v.loss)},h("b",{},ms(v.mean)),h("small",{},pct(v.loss)));
+ return h("span",{class:"q-reading q-"+grade(v.mean,v.loss)},h("b",{},v.loss===100?"不可用":ms(v.mean)),h("small",{},pct(v.loss)));
 }
 
 export function qualityOverview(main,data,signal){
@@ -70,10 +71,12 @@ export function qualityOverview(main,data,signal){
    const q=s.query.trim().toLowerCase(),rows=monitored.map(n=>{
      const own=targets.filter(t=>t.node_ids.includes(n.id)),allBins=ts=>ts.map(t=>lookup.get(n.id+"/"+t.id)).filter(Boolean),get=ts=>allBins(ts).map(line=>s.evening?{bins:line.evening_bins||[]}:line);
      const combined=combine(get(own),s.index);
+     const live=own.map(t=>({t,s:probeStatus(n,t,data.probes.find(p=>p.node_id===n.id&&p.target_id===t.id),data.now_ms)}));
+     const issues=live.filter(v=>v.s.label!=="正常");
      let lost=null;const end=s.index??23;
      for(const t of own)for(const b of (get([t])[0]?.bins||[])){if(b[0]>end||!b[1]||(b[1]-b[2])*100/b[1]<3)continue;
        if(!lost||b[0]>lost.i)lost={i:b[0],targets:[t]};else if(b[0]===lost.i)lost.targets.push(t)}
-     return {n,own,get,combined,lost,stripes:s.evening?combine(allBins(own)).buckets:combined.buckets};
+     return {n,own,get,combined,lost,issues,stripes:s.evening?combine(allBins(own)).buckets:combined.buckets};
    }).filter(x=>[x.n.name,x.n.group,...x.own.map(t=>t.name)].join(" ").toLowerCase().includes(q));
    if(s.sort==="name")rows.sort((a,b)=>a.n.name.localeCompare(b.n.name,"zh-CN"));
    if(s.sort==="quality")rows.sort((a,b)=>(a.combined.loss??Infinity)-(b.combined.loss??Infinity)||(a.combined.mean??Infinity)-(b.combined.mean??Infinity));
@@ -103,19 +106,24 @@ export function qualityOverview(main,data,signal){
    function column(c,r){const ts=c.targets.filter(t=>r.own.includes(t));if(!ts.length)return h("span",{class:"q-missing"},"—");
      const display=reading(combine(r.get(ts),s.index));if(ts.length===1)return link(display,joinNet(ts[0].id,r.n.id),"q-cell-link",{title:ts[0].name});
      return btn(display,()=>showDialog(r.n.name+" · "+c.name+"线路",table(["探测目标","平均延迟","丢包率","抖动"],ts.map(t=>{const result=combine(r.get([t]),s.index);return h("tr",{},cell(link(t.name,joinNet(t.id,r.n.id),"q-col-link",{onclick:()=>document.querySelector("#modal").close()})),cell(ms(result.mean)),cell(pct(result.loss)),cell(ms(result.jitter)))}))),"q-cell-link q-operator-detail",{"aria-label":r.n.name+" · "+c.name+"线路明细",title:"查看 "+ts.length+" 条线路的分别读数"});}
+   function currentIssue(r){
+     if(s.index!==null||!r.issues.length)return null;
+     const items=r.issues.slice().sort((a,b)=>({offline:2,warning:1}[b.s.style]||0)-({offline:2,warning:1}[a.s.style]||0)),v=items[0];
+     return link(v.s.label+(items.length>1?" · "+items.length+" 条":""),joinNet(v.t.id,r.n.id),"probe-status "+v.s.style,{title:"当前 · "+items.map(x=>x.t.name+" "+x.s.label).join("，")});
+   }
    function nodeName(r){return h("span",{class:"q-node-choice"},h("input",{type:"checkbox","aria-label":"选择 "+r.n.name,checked:checked.has(r.n.id),onchange:e=>{if(e.target.checked)checked.add(r.n.id);else checked.delete(r.n.id);draw()}}),link([flag(r.n.country),h("span",{},h("b",{},r.n.name),h("small",{},r.n.group||"未分组")),h("i",{class:"live-dot"+(r.n.online?"":" offline")})],"#node/"+r.n.id+"/network","q-name"))}
    const content=loading&&!ds?h("p",{class:"q-empty",role:"status"},"正在读取网络质量…"):failure&&!ds?h("div",{class:"q-empty"},failure,btn("重试",load)):
-     s.view==="cards"&&rows.length?h("div",{class:"q-card-grid"},rows.map(r=>h("article",{class:"q-card","data-node":r.n.id},nodeName(r),marks(r.stripes,ds,tz,pick,s.index),
+     s.view==="cards"&&rows.length?h("div",{class:"q-card-grid"},rows.map(r=>h("article",{class:"q-card","data-node":r.n.id},nodeName(r),currentIssue(r),marks(r.stripes,ds,tz,pick,s.index),
        h("div",{class:"q-card-metrics"},h("span",{},"综合 ",reading(r.combined)),h("span",{},"抖动 ",ms(r.combined.jitter))),h("div",{class:"q-columns"},cols.map(c=>h("span",{},c.name," ",column(c,r))))))):
      h("div",{class:"q-table-wrap"},h("table",{class:"q-table"},h("thead",{},h("tr",{},[["节点 "+rows.length,""],["质量走势",s.evening?"高亮为晚高峰时段":"过去 "+period],["综合","成功连接加权均值"]].map(([label,note])=>h("th",{scope:"col"},label,h("small",{},note))),
        cols.map(c=>h("th",{scope:"col"},s.columns==="target"||c.sub?link(c.name,joinNet(c.targets[0].id),"q-col-link",{title:"跨节点对比 "+c.name}):[c.name,c.targets.length>1?btn(expanded.has(c.name)?"收起":"展开",()=>{if(expanded.has(c.name))expanded.delete(c.name);else expanded.add(c.name);draw()},"q-expand",{"aria-label":(expanded.has(c.name)?"收起":"展开")+c.name+"线路"}):null,h("small",{},c.targets.length+" 条线路")])),h("th",{scope:"col"},"最近丢包",h("small",{},"丢包 ≥3%")),h("th",{scope:"col"},"抖动",h("small",{},"相邻两次差值")))),
-       h("tbody",{},rows.length?rows.map(r=>h("tr",{"data-node":r.n.id},h("td",{},nodeName(r)),h("td",{},marks(r.stripes,ds,tz,pick,s.index)),h("td",{class:"q-cell q-"+grade(r.combined.mean,r.combined.loss)},reading(r.combined)),cols.map(c=>{const v=combine(r.get(c.targets),s.index);return h("td",{class:"q-cell q-"+grade(v.mean,v.loss)},column(c,r))}),h("td",{},r.lost?h("span",{class:"q-loss-at"},clock.format(ds.from_ms+r.lost.i*ds.step_ms)+" 起",h("small",{},r.lost.targets.map(t=>link(t.name,joinNet(t.id,r.n.id),"q-loss-link")))):r.combined.sent?"无":"—"),h("td",{},ms(r.combined.jitter)))):
+       h("tbody",{},rows.length?rows.map(r=>h("tr",{"data-node":r.n.id},h("td",{},nodeName(r),currentIssue(r)),h("td",{},marks(r.stripes,ds,tz,pick,s.index)),h("td",{class:"q-cell q-"+grade(r.combined.mean,r.combined.loss)},reading(r.combined)),cols.map(c=>{const v=combine(r.get(c.targets),s.index);return h("td",{class:"q-cell q-"+grade(v.mean,v.loss)},column(c,r))}),h("td",{},r.lost?h("span",{class:"q-loss-at"},clock.format(ds.from_ms+r.lost.i*ds.step_ms)+" 起",h("small",{},r.lost.targets.map(t=>link(t.name,joinNet(t.id,r.n.id),"q-loss-link")))):r.combined.sent?"无":"—"),h("td",{},ms(r.combined.jitter)))):
        h("tr",{},h("td",{class:"q-empty",colspan:5+cols.length},s.issues?"此时段没有丢包达到 3% 的节点":s.query?"没有匹配的节点或线路":"暂无监控数据")))));
    const common=targets.filter(t=>!checked.size||[...checked].every(id=>t.node_ids.includes(id)));
    const compareLinks=checked.size?common.map(t=>link(t.name,joinNet(t.id)+"/compare/"+[...checked].join(","),"button small")):[link([icon("chart"),"跨节点对比"],joinNet(targets[0]?.id||""),"button small")];
    const tools=targets.length?h("div",{class:"q-foot-tools"},checked.size?h("small",{},"已选 "+checked.size+" 台 · 共同线路"):null,...compareLinks,checked.size&&!common.length?h("small",{},"选中节点没有共同线路"):null,checked.size?btn("清空选择",()=>{checked.clear();draw()},"q-control"):null,
        s.hours>(ds?.retention_days||data.probe_days)*24?h("small",{},"当前保留 "+data.probe_days+" 天历史，更早时段无采样"):null):null;
-   root.replaceChildren(head,h("section",{class:"panel q-body"},toolbar,search,content,tools));
+   root.replaceChildren(head,h("section",{class:"panel q-body"},toolbar,search,failure&&ds?h("div",{class:"offline-note",role:"status"},"质量数据更新失败，显示上次读取的时段。",btn("重试",load,"small")):null,content,tools));
  }
  load();
 }
