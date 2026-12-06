@@ -85,7 +85,13 @@ async function checkPanels(state,ds,keys,group){
       await panel.locator(".chart-empty").waitFor();await panel.locator("canvas").hover();assert.equal(await panel.locator(".chart-tip:not([hidden])").count(),0);
       if(group==="resource")results.emptyResource++;continue;
     }
-    await verify(panel,await point(p,panel),ds);results[group]++;
+    await verify(panel,await point(p,panel),ds);
+    // 鼠标选中的旧历史与最新窗口分别核对，避免滚动升级期间只验到了旧单值。
+    if(group==="resource" && ds.points.at(-1)?.stats_version===1){
+      const canvas=panel.locator("canvas");await canvas.focus();await canvas.press("End");
+      const last=await view(panel);assert.equal(last.at,ds.points.at(-1).at_ms);await verify(panel,last,ds);await canvas.press("Escape");
+    }
+    results[group]++;
   }
 }
 function combine(inputs,participants,interval){

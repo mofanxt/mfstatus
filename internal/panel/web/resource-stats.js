@@ -9,7 +9,11 @@ export function readings(s,key,policy){
  if(!enabled.peak&&!enabled.average)return [];
  if(s && s.stats_version!==1 && key!=="cpu")return [["legacy","旧采样",s[key]]];
  const v=key==="cpu"?{peak:s?.cpu_peak,average:s?.cpu_avg}:s?.stats?.[key];
- return modes.filter(([mode])=>enabled[mode]&&(!s||s.stats_version===1||!v||!Number.isFinite(v.peak)&&!Number.isFinite(v.average)||Number.isFinite(v[mode]))).map(([mode,name])=>[mode,name,v?.[mode]]);
+ const wanted=modes.filter(([mode])=>enabled[mode]);
+ // 旧 CPU 样本只有一种口径。切换配置但新值尚未到达时，已开启的字段显示缺测。
+ const available=s&&s.stats_version!==1?wanted.filter(([mode])=>Number.isFinite(v?.[mode])):wanted;
+ return (available.length?available:wanted).map(([mode,name])=>[mode,name,v?.[mode]]);
+
 }
 export function primary(s,key,policy){return readings(s,key,policy).map(x=>x[2]).find(Number.isFinite)??null}
 export function readingRows(rows,format){

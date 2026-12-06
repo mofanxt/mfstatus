@@ -49,7 +49,7 @@ try{
       const flags=n.aggregations[group],observed=key==="cpu"?{peak:s?.cpu_peak,average:s?.cpu_avg}:s?.stats?.[key],expected={};
       if(flags.peak||flags.average){
         if(s&&s.stats_version!==1&&key!=="cpu")expected.legacy=fmt(s[key]);
-        else for(const mode of ["peak","average"])if(flags[mode]&&(!s||s.stats_version===1||!Number.isFinite(observed?.peak)&&!Number.isFinite(observed?.average)||Number.isFinite(observed?.[mode])))expected[mode]=fmt(observed?.[mode]);
+        else {const selected=["peak","average"].filter(m=>flags[m]),observedModes=selected.filter(m=>Number.isFinite(observed?.[m]));for(const mode of (s&&s.stats_version!==1&&observedModes.length?observedModes:selected))expected[mode]=fmt(observed?.[mode])}
       }
       assert.deepEqual(card.fields[name],expected,name);
     }

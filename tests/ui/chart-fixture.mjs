@@ -4,7 +4,7 @@ import {createServer} from "node:http";
 import {readFile} from "node:fs/promises";
 import {chromium} from "playwright";
 
-const assets=new Set(["charts.js","forms.js","chart-readout.js","style.css","front.css"]);
+const assets=new Set(["charts.js","forms.js","chart-readout.js","style.css","front.css","resource-stats.js"]);
 const html='<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/style.css"><link rel="stylesheet" href="/assets/front.css"><dialog id="modal"></dialog><main style="margin:20px;max-width:720px"><section class="metric-panel panel"><h2>采样验收</h2><div class="chart" style="height:175px"></div></section><button>结束查看</button></main>';
 const server=createServer(async(req,res)=>{
   if(req.url==="/"){res.writeHead(200,{"Content-Type":"text/html; charset=utf-8"});res.end(html);return}
@@ -19,6 +19,11 @@ try{
   browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH||undefined});
   const base="http://127.0.0.1:"+server.address().port,p=await browser.newPage({viewport:{width:1000,height:750}});
   const errors=[];p.on("pageerror",e=>errors.push(e.message));await p.goto(base);
+  const flags=await p.evaluate(async()=>{
+    const {readings}=await import("/assets/resource-stats.js");
+    return [readings({cpu_peak:37},"cpu",{cpu:{peak:false,average:true}}),readings({cpu_peak:37},"cpu",{}),readings({cpu_peak:37},"cpu",{cpu:{peak:false,average:false}})];
+  });
+  assert.deepEqual(flags,[[["average","平均",null]],[["peak","峰值",37]],[]].map(rows=>rows.map(([a,b,c])=>[a,b,c===null?undefined:c])));
   const start=Date.UTC(2024,0,1,0,0,0),step=10000;
   const sample=(sec,mean,max,jitter,ok=5)=>({at_ms:start+sec*1000,mean_ms:mean,max_ms:max,jitter_ms:jitter,sent:5,ok,loss:(5-ok)*20});
   const points=[sample(0,0,1,null),sample(10,11.5,17,0),sample(20,null,null,null,0),sample(90,26,31,2,4),sample(100,14,14,0)];
