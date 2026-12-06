@@ -6,6 +6,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+COPY deploy/assets.go deploy/install.sh deploy/mfstatus-agent.* ./deploy/
 ARG TARGETOS TARGETARCH
 ARG VERSION=dev
 RUN mkdir -p /out/data && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \

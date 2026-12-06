@@ -41,6 +41,7 @@ pub struct CpuWindow {
     previous: Option<(Instant, Counters)>,
     peak: Option<f64>,
     covered: Duration,
+    cadence: u64,
 }
 
 pub struct CpuSummary {
@@ -50,6 +51,28 @@ pub struct CpuSummary {
 }
 
 impl CpuWindow {
+    pub fn set_cadence(&mut self, seconds: u64) {
+        self.cadence = seconds;
+    }
+    // 窗口末尾不足一个采样周期时按实际覆盖计数，过短或延迟过大的片段丢弃。
+    pub fn close_peak(&mut self, now: Instant) {
+        if let Some((last, _)) = self.previous {
+            let dt = now.saturating_duration_since(last);
+            if dt >= Duration::from_millis(100)
+                && dt <= Duration::from_millis(1750 * self.cadence.max(1))
+            {
+                if let Some((v, t)) = self.observe(now, read(), CpuMode::Average) {
+                    self.peak = Some(self.peak.map_or(v, |old| old.max(v)));
+                    self.covered += t;
+                    return;
+                }
+            }
+            if dt < Duration::from_millis(100) {
+                return;
+            }
+        }
+        self.previous = read().map(|v| (now, v));
+    }
     pub fn reset(&mut self, now: Instant) {
         self.previous = read().map(|value| (now, value));
         self.peak = None;
@@ -68,7 +91,10 @@ impl CpuWindow {
         let current = current?;
         let elapsed = now.checked_duration_since(before)?;
         let window = match mode {
-            CpuMode::Peak => Duration::from_millis(500)..=Duration::from_millis(1750),
+            CpuMode::Peak => {
+                Duration::from_millis(500 * self.cadence.max(1))
+                    ..=Duration::from_millis(1750 * self.cadence.max(1))
+            }
             CpuMode::Average => Duration::from_millis(500)..=Duration::from_secs(3700),
         };
         if !window.contains(&elapsed) {
@@ -109,6 +135,15 @@ impl CpuWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_five_second_peak_excludes_long_gaps() {
+       let start=Instant::now();let mut w=CpuWindow::default();w.set_cadence(5);
+       w.previous=Some((start,Counters{total:100,idle:50}));
+       w.record_peak(start+Duration::from_secs(5),Some(Counters{total:600,idle:450}));
+       w.record_peak(start+Duration::from_secs(16),Some(Counters{total:1700,idle:450}));
+       let v=w.take(start+Duration::from_secs(16),CpuMode::Peak);assert_eq!(v.value,Some(20.));assert_eq!(v.covered_ms,5000);
+    }
 
     #[test]
     fn counts_ticks_without_guest_twice() {

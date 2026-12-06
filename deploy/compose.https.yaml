@@ -2,6 +2,9 @@ services:
   mfstatus:
     image: ${MFSTATUS_IMAGE:-mfstatus:local}
     restart: unless-stopped
+    environment:
+      MFSTATUS_COUNTRY_DB: ${MFSTATUS_COUNTRY_DB:-}
+      MFSTATUS_TRUSTED_PROXIES: ${MFSTATUS_TRUSTED_PROXIES:-}
     read_only: true
     cap_drop:
       - ALL
@@ -21,6 +24,8 @@ services:
         aliases:
           - mfstatus
     volumes:
+      - ./geo:/geo:ro
+      - ./agents:/agents:ro
       - ./data:/data
       - ./secrets/admin-password:/run/secrets/mfstatus-admin:ro
 

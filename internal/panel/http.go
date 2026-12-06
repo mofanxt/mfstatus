@@ -26,20 +26,24 @@ import (
 var web embed.FS
 
 type Options struct {
-	Database            string
-	Password            string
-	Zone                *time.Location
-	MetricDays          int
-	ProbeDays           int
-	AllowInsecureCookie bool
-	Demo                bool
+	CountryFile, TrustedProxies string
+	AgentDir                    string
+	Database                    string
+	Password                    string
+	Zone                        *time.Location
+	MetricDays                  int
+	ProbeDays                   int
+	AllowInsecureCookie         bool
+	Demo                        bool
 }
 
 type Server struct {
-	store    *store
-	handler  http.Handler
-	password []byte
-	secure   bool
+	countries *countryDB
+	agentDir  string
+	store     *store
+	handler   http.Handler
+	password  []byte
+	secure    bool
 
 	mu       sync.Mutex
 	sessions map[string]time.Time
@@ -71,15 +75,25 @@ func New(options Options) (*Server, error) {
 			return nil, err
 		}
 	}
-	s := &Server{
-		store: store, password: hashSecret(options.Password), secure: !options.AllowInsecureCookie,
+	countries, err := openCountries(options.CountryFile, options.TrustedProxies)
+	if err != nil {
+		store.db.Close()
+		return nil, err
+	}
+	s := &Server{countries: countries,
+		agentDir: options.AgentDir, store: store, password: hashSecret(options.Password), secure: !options.AllowInsecureCookie,
 		sessions: make(map[string]time.Time), attempts: make(map[string]loginAttempts),
 	}
 	s.handler = s.routes()
 	return s, nil
 }
 
-func (s *Server) Close() error { return s.store.db.Close() }
+func (s *Server) Close() error {
+	if s.countries.db != nil {
+		s.countries.db.Close()
+	}
+	return s.store.db.Close()
+}
 
 func (s *Server) Maintenance(ctx context.Context) {
 	ticker := time.NewTicker(time.Hour)
@@ -111,12 +125,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) routes() http.Handler {
 	m := http.NewServeMux()
 	static, _ := fs.Sub(web, "web")
-	files := http.FileServerFS(static)
-	m.Handle("GET /{$}", files)
+	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "front.html") })
+	m.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "index.html") })
+	s.frontRoutes(m)
 	m.HandleFunc("GET /assets/{file}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")
 		switch name {
-		case "app.js", "charts.js", "forms.js", "style.css", "favicon.png":
+		case "app.js", "front.js", "land.json", "country.js", "charts.js", "forms.js", "style.css", "favicon.png":
 			http.ServeFileFS(w, r, static, name)
 		default:
 			http.NotFound(w, r)
@@ -125,32 +140,31 @@ func (s *Server) routes() http.Handler {
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	m.HandleFunc("GET /api/session", s.session)
 	m.HandleFunc("POST /api/session", s.login)
+	s.installRoutes(m)
 	m.HandleFunc("GET /api/agent/policy", s.agentPolicy)
 	m.HandleFunc("POST /api/agent/report", s.agentReport)
 	for path, handler := range map[string]http.HandlerFunc{
-		"DELETE /api/session":              s.logout,
-		"GET /api/overview":                s.overview,
-		"GET /api/groups":                  s.listGroups,
-		"POST /api/groups":                 s.saveGroup,
-		"PUT /api/groups/{id}":             s.saveGroup,
-		"DELETE /api/groups/{id}":          s.removeGroup,
-		"GET /api/nodes":                   s.listNodes,
-		"POST /api/nodes":                  s.saveNode,
-		"GET /api/nodes/{id}":              s.nodeDetail,
-		"PUT /api/nodes/{id}":              s.saveNode,
-		"DELETE /api/nodes/{id}":           s.removeNode,
-		"PATCH /api/nodes/settings":        s.batchSettings,
-		"POST /api/nodes/{id}/token":       s.rotateToken,
-		"GET /api/nodes/{id}/history":      s.nodeHistory,
-		"GET /api/nodes/{id}/payments":     s.payments,
-		"POST /api/nodes/{id}/payments":    s.recordPayment,
-		"POST /api/nodes/{id}/calibration": s.calibrate,
-		"GET /api/targets":                 s.listTargets,
-		"POST /api/targets":                s.saveTarget,
-		"PUT /api/targets/{id}":            s.saveTarget,
-		"DELETE /api/targets/{id}":         s.removeTarget,
-		"GET /api/probes/latest":           s.latestProbes,
-		"GET /api/targets/{id}/history":    s.targetHistory,
+		"DELETE /api/session":         s.logout,
+		"GET /api/overview":           s.overview,
+		"GET /api/groups":             s.listGroups,
+		"POST /api/groups":            s.saveGroup,
+		"PUT /api/groups/{id}":        s.saveGroup,
+		"DELETE /api/groups/{id}":     s.removeGroup,
+		"GET /api/nodes":              s.listNodes,
+		"POST /api/nodes":             s.saveNode,
+		"GET /api/nodes/{id}":         s.nodeDetail,
+		"PUT /api/nodes/{id}":         s.saveNode,
+		"DELETE /api/nodes/{id}":      s.removeNode,
+		"PATCH /api/nodes/settings":   s.batchSettings,
+		"POST /api/nodes/{id}/token":  s.rotateToken,
+		"GET /api/nodes/{id}/history": s.nodeHistory,
+
+		"GET /api/targets":              s.listTargets,
+		"POST /api/targets":             s.saveTarget,
+		"PUT /api/targets/{id}":         s.saveTarget,
+		"DELETE /api/targets/{id}":      s.removeTarget,
+		"GET /api/probes/latest":        s.latestProbes,
+		"GET /api/targets/{id}/history": s.targetHistory,
 	} {
 		m.HandleFunc(path, s.admin(handler))
 	}
@@ -429,10 +443,14 @@ func (s *Server) rotateToken(w http.ResponseWriter, r *http.Request) {
 }
 
 type settingsUpdate struct {
-	IDs     []string `json:"ids"`
-	Report  *int     `json:"report_seconds"`
-	Poll    *int     `json:"poll_seconds"`
-	CPUMode *string  `json:"cpu_mode"`
+	CPU         *int     `json:"cpu_sample_seconds"`
+	System      *int     `json:"system_sample_seconds"`
+	Batch       *int     `json:"task_batch"`
+	Concurrency *int     `json:"probe_concurrency"`
+	IDs         []string `json:"ids"`
+	Report      *int     `json:"report_seconds"`
+	Poll        *int     `json:"poll_seconds"`
+	CPUMode     *string  `json:"cpu_mode"`
 }
 
 func (s *Server) batchSettings(w http.ResponseWriter, r *http.Request) {
@@ -445,7 +463,7 @@ func (s *Server) batchSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *store) updateSettings(ctx context.Context, form settingsUpdate) (int, error) {
-	if len(form.IDs) == 0 || len(form.IDs) > 256 || (form.Report == nil && form.Poll == nil && form.CPUMode == nil) {
+	if len(form.IDs) == 0 || len(form.IDs) > 256 || (form.Report == nil && form.Poll == nil && form.CPUMode == nil && form.CPU == nil && form.System == nil && form.Batch == nil && form.Concurrency == nil) {
 		return 0, invalid("须选择节点并填写至少一项设置")
 	}
 	if form.CPUMode != nil && *form.CPUMode != model.CPUModePeak && *form.CPUMode != model.CPUModeAverage {
@@ -468,31 +486,38 @@ func (s *store) updateSettings(ctx context.Context, form settingsUpdate) (int, e
 			return 0, invalid("节点 ID 无效或重复")
 		}
 		seen[id] = true
-		var report, poll int
-		var mode string
-		err := tx.QueryRowContext(ctx, `SELECT json_extract(settings,'$.report_seconds'),json_extract(settings,'$.poll_seconds'),
-			coalesce(json_extract(settings,'$.cpu_mode'),'peak') FROM nodes WHERE id=?`, id).Scan(&report, &poll, &mode)
+		var before []byte
+		err := tx.QueryRowContext(ctx, "SELECT settings FROM nodes WHERE id=?", id).Scan(&before)
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, errMissing
 		}
 		if err != nil {
 			return 0, err
 		}
-		newReport, newPoll, newMode := report, poll, mode
-		if form.Report != nil {
-			newReport = *form.Report
+		var p model.NodeSettings
+		if err = json.Unmarshal(before, &p); err != nil {
+			return 0, err
 		}
-		if form.Poll != nil {
-			newPoll = *form.Poll
+		if err = normalizeNode(&p); err != nil {
+			return 0, err
+		}
+		old, _ := json.Marshal(p)
+		for dst, src := range map[*int]*int{&p.ReportSeconds: form.Report, &p.PollSeconds: form.Poll, &p.CPUSampleSeconds: form.CPU, &p.SystemSampleSeconds: form.System, &p.TaskBatch: form.Batch, &p.ProbeConcurrency: form.Concurrency} {
+			if src != nil {
+				*dst = *src
+			}
 		}
 		if form.CPUMode != nil {
-			newMode = *form.CPUMode
+			p.CPUMode = *form.CPUMode
 		}
-		if report == newReport && poll == newPoll && mode == newMode {
+		if err = normalizeNode(&p); err != nil {
+			return 0, err
+		}
+		after, _ := json.Marshal(p)
+		if string(old) == string(after) {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET settings=json_set(settings,'$.report_seconds',?,'$.poll_seconds',?,'$.cpu_mode',?),
-		  config_version=config_version+1 WHERE id=?`, newReport, newPoll, newMode, id); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE nodes SET settings=?,config_version=config_version+1 WHERE id=?", string(after), id); err != nil {
 			return 0, err
 		}
 		affected++
@@ -520,28 +545,6 @@ func (s *Server) nodeHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.store.history(r.Context(), r.PathValue("id"), h, time.Now())
 	send(w, result, err)
-}
-
-func (s *Server) payments(w http.ResponseWriter, r *http.Request) {
-	data, err := s.store.payments(r.Context(), r.PathValue("id"))
-	send(w, data, err)
-}
-
-func (s *Server) recordPayment(w http.ResponseWriter, r *http.Request) {
-	var p model.Payment
-	if read(w, r, &p, 16<<10) {
-		send(w, nil, s.store.recordPayment(r.Context(), r.PathValue("id"), p, time.Now()))
-	}
-}
-
-func (s *Server) calibrate(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		UsedBytes   int64  `json:"used_bytes"`
-		PeriodStart string `json:"period_start"`
-	}
-	if read(w, r, &body, 4096) {
-		send(w, nil, s.store.calibrate(r.Context(), r.PathValue("id"), body.UsedBytes, body.PeriodStart, time.Now()))
-	}
 }
 
 func (s *Server) listTargets(w http.ResponseWriter, r *http.Request) {
@@ -600,6 +603,15 @@ func (s *Server) agentReport(w http.ResponseWriter, r *http.Request) {
 	}
 	var body model.Report
 	if read(w, r, &body, 2<<20) {
+		body.Host.CountrySource = ""
+		if code := s.countries.lookup(s.countries.peer(r)); code != "" {
+			body.Host.CountryCode = code
+			body.Host.CountrySource = "source_ip"
+		} else if validCountry(body.Host.CountryCode) {
+			body.Host.CountrySource = "agent_trace"
+		} else {
+			body.Host.CountryCode = ""
+		}
 		send(w, nil, s.store.report(r.Context(), id, token, body, time.Now()))
 	}
 }

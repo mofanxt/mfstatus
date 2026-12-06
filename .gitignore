@@ -10,3 +10,6 @@
 /agent/target/
 /deploy/data/
 /deploy/secrets/
+
+deploy/agents/
+deploy/geo/

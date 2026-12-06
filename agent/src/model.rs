@@ -9,10 +9,15 @@ pub enum CpuMode {
 }
 
 #[derive(Clone, Deserialize)]
+#[serde(default)]
 pub struct Policy {
     pub version: i64,
     pub report_seconds: u64,
     pub poll_seconds: u64,
+    pub cpu_sample_seconds: u64,
+    pub system_sample_seconds: u64,
+    pub task_batch: usize,
+    pub probe_concurrency: usize,
     #[serde(default)]
     pub interfaces: Option<Vec<String>>,
     #[serde(default)]
@@ -27,6 +32,10 @@ impl Default for Policy {
             version: 0,
             report_seconds: 30,
             poll_seconds: 60,
+            cpu_sample_seconds: 1,
+            system_sample_seconds: 0,
+            task_batch: 20,
+            probe_concurrency: 4,
             interfaces: None,
             cpu_mode: CpuMode::Peak,
             targets: Vec::new(),
@@ -45,6 +54,8 @@ pub struct Target {
     pub interval_seconds: u64,
     pub attempts: u32,
     pub timeout_ms: u64,
+    #[serde(default)]
+    pub attempt_gap_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -55,10 +66,12 @@ pub struct Host {
     pub arch: String,
     pub cores: usize,
     pub version: &'static str,
+    pub country_code: Option<String>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Sample {
+    pub system_at_ms: u64,
     pub at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_avg: Option<f64>,
@@ -87,7 +100,7 @@ pub struct Sample {
     pub interfaces: Vec<Interface>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Volume {
     pub mount: String,
     pub device: String,
@@ -97,7 +110,7 @@ pub struct Volume {
     pub available: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Interface {
     pub name: String,
     pub rx_counter: u64,

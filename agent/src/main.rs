@@ -56,6 +56,7 @@ impl Config {
 
 struct Options {
     init: bool,
+    enroll: bool,
     config: PathBuf,
     server: String,
     node: String,
@@ -64,12 +65,11 @@ struct Options {
 
 fn options(args: impl IntoIterator<Item = String>) -> Result<Options> {
     let mut args = args.into_iter().peekable();
-    let is_init = args.peek().is_some_and(|s| s == "init");
-    if is_init {
-        args.next();
-    }
+    let is_init = args.peek().is_some_and(|s| s == "init" || s == "enroll");
+    let enroll = is_init && args.next().as_deref() == Some("enroll");
     let mut config = Options {
         init: is_init,
+        enroll,
         config: PathBuf::from("/etc/mfstatus/agent.json"),
         server: String::new(),
         node: String::new(),
@@ -148,6 +148,75 @@ fn initialize(options: Options) -> Result<()> {
     Ok(())
 }
 
+async fn enroll(o: Options, client: reqwest::Client) -> Result<()> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let mut input = String::new();
+    io::BufReader::new(io::stdin().lock().take(256)).read_line(&mut input)?;
+    let grant = input.trim();
+    if grant.len() != 43
+        || !grant
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        return Err("安装授权格式无效".into());
+    }
+    let pending = o.config.with_extension("pending.json");
+    let existing = o.config.try_exists()?;
+    let cfg = if existing {
+        load(&o.config)?
+    } else if pending.try_exists()? {
+        load(&pending)?
+    } else {
+        let mut bytes = [0u8; 32];
+        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        let mut cfg = Config {
+            server: o.server.clone(),
+            node_id: o.node.clone(),
+            allow_http: o.allow_http,
+            token: URL_SAFE_NO_PAD.encode(bytes),
+        };
+        cfg.validate()?;
+        let mut f = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&pending)?;
+        if let Err(err) = serde_json::to_writer(&mut f, &cfg)
+            .map_err(io::Error::other)
+            .and_then(|_| f.sync_all())
+        {
+            drop(f);
+            let _ = fs::remove_file(&pending);
+            return Err(err.into());
+        }
+        cfg
+    };
+    if cfg.node_id != o.node
+        || cfg.server != o.server.trim_end_matches('/')
+        || cfg.allow_http != o.allow_http
+    {
+        return Err("现有配置属于另一节点或面板，已保留".into());
+    }
+    let response = client
+        .post(format!("{}/api/agent/enroll", cfg.server))
+        .bearer_auth(grant)
+        .header("X-MF-Node", &cfg.node_id)
+        .json(&serde_json::json!({"token":cfg.token}))
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Err(format!("面板未接受本次授权（HTTP {}）", response.status()).into());
+    }
+    if !existing {
+        fs::rename(pending, &o.config)?;
+        if let Some(dir) = o.config.parent() {
+            File::open(dir)?.sync_all()?;
+        }
+    }
+    println!("节点授权已确认。");
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -163,22 +232,24 @@ async fn main() -> Result<()> {
         .any(|arg| arg == "-help" || arg == "--help" || arg == "-h")
     {
         println!(
-            "mfstatus-agent [-config 路径]\nmfstatus-agent init -server URL -node ID [-config 路径] [-allow-http]"
+            "mfstatus-agent [-config 路径]\nmfstatus-agent enroll -server URL -node ID [-config 路径]（授权从标准输入读取）\nmfstatus-agent init -server URL -node ID [-config 路径] [-allow-http]"
         );
         return Ok(());
     }
     let options = options(args)?;
-    if options.init {
+    if options.init && !options.enroll {
         return initialize(options);
     }
     if !cfg!(target_os = "linux") {
         return Err("Agent 采集需要 Linux /proc 和 /sys".into());
     }
-    let config = load(&options.config)?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .pool_idle_timeout(Duration::from_secs(180))
         .redirect(Policy::none())
         .build()?;
-    runner::run(config, client).await
+    if options.enroll {
+        return enroll(options, client).await;
+    }
+    runner::run(load(&options.config)?, client).await
 }

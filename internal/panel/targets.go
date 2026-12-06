@@ -44,15 +44,18 @@ func normalizeTarget(t *model.Target) error {
 	if t.IntervalSeconds == 0 {
 		t.IntervalSeconds = 60
 	}
+	if t.Attempts == 0 && t.TimeoutMS == 0 && t.AttemptGapMS == 0 {
+		t.AttemptGapMS = 200
+	}
 	if t.Attempts == 0 {
-		t.Attempts = 3
+		t.Attempts = 8
 	}
 	if t.TimeoutMS == 0 {
-		t.TimeoutMS = 1500
+		t.TimeoutMS = 5000
 	}
-	if t.Port < 1 || t.Port > 65535 || t.IntervalSeconds < 10 || t.IntervalSeconds > 3600 ||
-		t.Attempts < 1 || t.Attempts > 5 || t.TimeoutMS < 100 || t.TimeoutMS > 5000 ||
-		t.Attempts*t.TimeoutMS > t.IntervalSeconds*1000 {
+	if t.SortOrder < 0 || t.Port < 1 || t.Port > 65535 || t.IntervalSeconds < 10 || t.IntervalSeconds > 3600 ||
+		t.Attempts < 1 || t.Attempts > 20 || t.TimeoutMS < 100 || t.TimeoutMS > 10000 || t.AttemptGapMS < 0 || t.AttemptGapMS > 10000 ||
+		t.Attempts*t.TimeoutMS+(t.Attempts-1)*t.AttemptGapMS > t.IntervalSeconds*1000 {
 		return invalid("TCPing 端口、间隔、次数或超时无效")
 	}
 	if len(t.NodeIDs) > 256 {
@@ -69,7 +72,7 @@ func normalizeTarget(t *model.Target) error {
 }
 
 func readTargets(ctx context.Context, tx *sql.Tx, byNode string) ([]model.Target, error) {
-	q := "SELECT id,revision,settings FROM targets ORDER BY name"
+	q := "SELECT id,revision,settings FROM targets ORDER BY coalesce(json_extract(settings,'$.sort_order'),0),name"
 	var args []any
 	if byNode != "" {
 		q = `SELECT t.id,t.revision,t.settings FROM targets t JOIN assignments a ON a.target_id=t.id
@@ -175,7 +178,7 @@ func (s *store) saveTarget(ctx context.Context, id string, target model.Target) 
 			return "", err
 		}
 		resetRevision := target.Enabled != prior.Enabled || target.Host != prior.Host || target.Port != prior.Port || target.Family != prior.Family ||
-			target.Attempts != prior.Attempts || target.TimeoutMS != prior.TimeoutMS || target.IntervalSeconds != prior.IntervalSeconds
+			target.AttemptGapMS != prior.AttemptGapMS || target.Attempts != prior.Attempts || target.TimeoutMS != prior.TimeoutMS || target.IntervalSeconds != prior.IntervalSeconds
 		_, err = tx.ExecContext(ctx, "UPDATE targets SET name=?,settings=?,revision=revision+? WHERE id=?", target.Name, string(settings), resetRevision, id)
 		if err == nil {
 			rows, err := tx.QueryContext(ctx, "SELECT node_id FROM assignments WHERE target_id=?", id)

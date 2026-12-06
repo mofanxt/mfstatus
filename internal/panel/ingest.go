@@ -30,6 +30,9 @@ func authorizeAgent(ctx context.Context, tx *sql.Tx, id, token string) (model.No
 	if err := json.Unmarshal(body, &p); err != nil {
 		return p, 0, 0, err
 	}
+	if err := normalizeNode(&p); err != nil {
+		return p, 0, 0, err
+	}
 	if !p.Enabled {
 		return p, 0, 0, errDisabled
 	}
@@ -54,7 +57,7 @@ func (s *store) policy(ctx context.Context, id, token string) (model.Policy, err
 		p.CPUMode = model.CPUModePeak
 	}
 	return model.Policy{Version: version, ReportSeconds: p.ReportSeconds, PollSeconds: p.PollSeconds,
-		Interfaces: p.Interfaces, CPUMode: p.CPUMode, Targets: targets}, tx.Commit()
+		CPUSampleSeconds: p.CPUSampleSeconds, SystemSampleSeconds: p.SystemSampleSeconds, TaskBatch: p.TaskBatch, ProbeConcurrency: p.ProbeConcurrency, Interfaces: p.Interfaces, CPUMode: p.CPUMode, Targets: targets}, tx.Commit()
 }
 
 func between(value *float64, lo, hi float64) bool {
@@ -62,7 +65,7 @@ func between(value *float64, lo, hi float64) bool {
 }
 
 func validSample(s model.Sample) bool {
-	if s.AtMS <= 0 || s.CPUCoveredMS < 0 || s.CPUCoveredMS > 3700_000 ||
+	if s.AtMS <= 0 || s.SystemAtMS < 0 || s.SystemAtMS > s.AtMS+1000 || s.CPUCoveredMS < 0 || s.CPUCoveredMS > 3700_000 ||
 		s.RxBytes < 0 || s.TxBytes < 0 || s.RxBytes > 1<<45 || s.TxBytes > 1<<45 ||
 		len(s.Volumes) > 32 || len(s.Interfaces) > 64 ||
 		(s.CPUAvg == nil && s.CPUPeak == nil) != (s.CPUCoveredMS == 0) {
@@ -100,7 +103,7 @@ func validSample(s model.Sample) bool {
 }
 
 func validProbe(p model.Probe) bool {
-	if len(p.TargetID) != 24 || p.Revision < 1 || p.AtMS <= 0 || p.Sent < 1 || p.Sent > 5 || p.OK < 0 || p.OK > p.Sent {
+	if len(p.TargetID) != 24 || p.Revision < 1 || p.AtMS <= 0 || p.Sent < 1 || p.Sent > 20 || p.OK < 0 || p.OK > p.Sent {
 		return false
 	}
 	if p.OK == 0 {
@@ -114,7 +117,7 @@ const insertSample = `INSERT INTO samples(
   node_id,at_ms,cpu_avg,cpu_peak,cpu_covered_ms,mem,swap,load1,load5,load15,rx_bps,tx_bps,disk_read_bps,disk_write_bps,tcp,tcp_established,temp_c)
   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id,at_ms) DO NOTHING`
 
-func saveSample(ctx context.Context, tx *sql.Tx, node string, s model.Sample, zone *time.Location) (bool, error) {
+func saveSample(ctx context.Context, tx *sql.Tx, node string, s model.Sample) (bool, error) {
 	result, err := tx.ExecContext(ctx, insertSample, node, s.AtMS, s.CPUAvg, s.CPUPeak, s.CPUCoveredMS, s.Mem, s.Swap,
 		s.Load1, s.Load5, s.Load15, s.RxBPS, s.TxBPS, s.DiskReadBPS, s.DiskWriteBPS, s.TCP, s.TCPEstablished, s.TempC)
 	if err != nil {
@@ -123,12 +126,6 @@ func saveSample(ctx context.Context, tx *sql.Tx, node string, s model.Sample, zo
 	rows, err := result.RowsAffected()
 	if err != nil || rows == 0 {
 		return false, err
-	}
-	if s.RxBytes != 0 || s.TxBytes != 0 {
-		day := time.UnixMilli(s.AtMS).In(zone).Format(dateLayout)
-		_, err = tx.ExecContext(ctx, `INSERT INTO daily_traffic(node_id,day,rx_bytes,tx_bytes) VALUES(?,?,?,?)
-		  ON CONFLICT(node_id,day) DO UPDATE SET rx_bytes=rx_bytes+excluded.rx_bytes,tx_bytes=tx_bytes+excluded.tx_bytes`,
-			node, day, s.RxBytes, s.TxBytes)
 	}
 	return true, err
 }
@@ -169,7 +166,7 @@ func (s *store) report(ctx context.Context, id, token string, r model.Report, no
 		if sample.AtMS < metricCutoff {
 			continue
 		}
-		added, err := saveSample(ctx, tx, id, sample, s.zone)
+		added, err := saveSample(ctx, tx, id, sample)
 		if err != nil {
 			return err
 		}
@@ -185,8 +182,8 @@ func (s *store) report(ctx context.Context, id, token string, r model.Report, no
 		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO probes(target_id,node_id,revision,at_ms,sent,ok,mean_ms,min_ms,max_ms,jitter_ms)
 		  SELECT t.id,a.node_id,t.revision,?,?,?,?,?,?,?
 		  FROM targets t JOIN assignments a ON a.target_id=t.id
-		  WHERE t.id=? AND a.node_id=? AND t.revision=? AND json_extract(t.settings,'$.enabled')=1`,
-			p.AtMS, p.Sent, p.OK, p.MeanMS, p.MinMS, p.MaxMS, p.JitterMS, p.TargetID, id, p.Revision)
+		  WHERE t.id=? AND a.node_id=? AND t.revision=? AND json_extract(t.settings,'$.enabled')=1 AND json_extract(t.settings,'$.attempts')=?`,
+			p.AtMS, p.Sent, p.OK, p.MeanMS, p.MinMS, p.MaxMS, p.JitterMS, p.TargetID, id, p.Revision, p.Sent)
 		if err != nil {
 			return err
 		}
@@ -197,6 +194,11 @@ func (s *store) report(ctx context.Context, id, token string, r model.Report, no
 		return err
 	}
 	if latest != nil {
+		if r.Host.CountryCode == "" {
+			if err := tx.QueryRowContext(ctx, "SELECT coalesce(json_extract(host,'$.country_code'),''),coalesce(json_extract(host,'$.country_source'),'') FROM nodes WHERE id=?", id).Scan(&r.Host.CountryCode, &r.Host.CountrySource); err != nil {
+				return err
+			}
+		}
 		host, err := json.Marshal(r.Host)
 		if err != nil {
 			return err

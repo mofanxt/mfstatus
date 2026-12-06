@@ -15,24 +15,11 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 		return err
 	}
 	type example struct {
-		name   string
-		group  int
-		due    int
-		cost   int64
-		quota  int64
-		stale  bool
-		period string
+		name  string
+		group int
+		stale bool
 	}
-	examples := []example{
-		{"东京 · 核心节点", 0, 38, 1200, 1_000_000_000_000, false, "monthly"},
-		{"香港 · 边缘节点", 1, 12, 7200, 500_000_000_000, false, "yearly"},
-		{"新加坡 · 中继", 1, 5, 850, 350_000_000_000, false, "monthly"},
-		{"台北 · 出口", 1, 21, 1600, 700_000_000_000, false, "monthly"},
-		{"上海 · 入口", 0, 3, 1500, 200_000_000_000, false, "monthly"},
-		{"广州 · 入口", 0, 64, 22000, 600_000_000_000, false, "yearly"},
-		{"家庭 · 主路由", 2, 0, 0, 0, false, ""},
-		{"家庭 · 分支路由", 2, 0, 0, 0, true, ""},
-	}
+	examples := []example{{"东京 · 核心节点", 0, false}, {"香港 · 边缘节点", 1, false}, {"新加坡 · 中继", 1, false}, {"台北 · 出口", 1, false}, {"上海 · 入口", 0, false}, {"广州 · 入口", 0, false}, {"家庭 · 主路由", 2, false}, {"家庭 · 分支路由", 2, true}}
 	var groups []int64
 	for _, name := range []string{"云服务器", "海外中继", "家庭节点"} {
 		group, err := s.saveGroup(ctx, 0, name)
@@ -43,13 +30,9 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 	}
 	ids := make([]string, 0, len(examples))
 	for _, item := range examples {
-		node := model.NodeSettings{Name: item.name, GroupID: &groups[item.group], Enabled: true, QuotaBytes: item.quota, BillingPeriod: item.period}
+		node := model.NodeSettings{Name: item.name, GroupID: &groups[item.group], Enabled: true}
 		if len(ids)%4 == 1 {
 			node.CPUMode = model.CPUModeAverage
-		}
-		if item.due > 0 {
-			node.DueDate = now.In(s.zone).AddDate(0, 0, item.due).Format(dateLayout)
-			node.Currency, node.CostMinor = "USD", &item.cost
 		}
 		created, err := s.saveNode(ctx, "", node)
 		if err != nil {
@@ -60,7 +43,7 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 	var targets []string
 	for i, name := range []string{"东京 HTTPS", "香港 HTTPS", "新加坡 HTTPS", "台北 HTTPS"} {
 		target, err := s.saveTarget(ctx, "", model.Target{Name: name, Region: []string{"东北亚", "东亚", "东南亚", "东亚"}[i],
-			Host: "example.net", Port: 443, Enabled: true, NodeIDs: ids[:6]})
+			Host: "example.net", Port: 443, Enabled: true, Attempts: 3, NodeIDs: ids[:6]})
 		if err != nil {
 			return err
 		}
@@ -100,7 +83,7 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 			} else {
 				latest.CPUAvg = nil
 			}
-			if _, err := saveSample(ctx, tx, node, latest, s.zone); err != nil {
+			if _, err := saveSample(ctx, tx, node, latest); err != nil {
 				return err
 			}
 		}
@@ -122,15 +105,7 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 			last.UnixMilli(), last.UnixMilli(), string(hostJSON), string(sampleJSON), node); err != nil {
 			return err
 		}
-		if examples[j].quota > 0 {
-			date := now.In(s.zone).Format(dateLayout)
-			rx := examples[j].quota * int64(22+j*7) / 100
-			if _, err := tx.ExecContext(ctx, `INSERT INTO daily_traffic(node_id,day,rx_bytes,tx_bytes) VALUES(?,?,?,?)
-			ON CONFLICT(node_id,day) DO UPDATE SET rx_bytes=rx_bytes+excluded.rx_bytes,tx_bytes=tx_bytes+excluded.tx_bytes`,
-				node, date, rx, rx/3); err != nil {
-				return err
-			}
-		}
+
 	}
 	for i, target := range targets {
 		for j, node := range ids[:6] {

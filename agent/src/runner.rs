@@ -1,5 +1,5 @@
-use crate::cpu::{CpuSummary, CpuWindow};
-use crate::model::{CpuMode, Policy, Probe, Report, Target};
+use crate::cpu::CpuWindow;
+use crate::model::{CpuMode, Policy, Probe, Report, Sample, Target};
 use crate::{Config, Result, system};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use std::collections::{BTreeMap, HashSet};
@@ -35,6 +35,10 @@ impl Connection {
         if policy.version < 1
             || !(10..=3600).contains(&policy.poll_seconds)
             || !(10..=3600).contains(&policy.report_seconds)
+            || !(1..=policy.report_seconds).contains(&policy.cpu_sample_seconds)
+            || policy.system_sample_seconds > policy.report_seconds
+            || !(1..=64).contains(&policy.task_batch)
+            || !(1..=32).contains(&policy.probe_concurrency)
             || policy.targets.len() > 32
             || policy.interfaces.as_ref().is_some_and(|v| v.len() > 16)
         {
@@ -67,10 +71,40 @@ fn unix_ms() -> u64 {
 }
 
 struct Window {
-    captured: Instant,
-    at_ms: u64,
-    cpu: CpuSummary,
-    policy: Policy,
+    sample: Sample,
+    version: i64,
+}
+
+async fn location(server: &str, client: &Client) -> Option<String> {
+    // 只保留国家代码，不保存出口 IP。兼容源站直连与 Cloudflare 代理。
+    for url in [
+        format!("{server}/cdn-cgi/trace"),
+        "https://www.cloudflare.com/cdn-cgi/trace".to_string(),
+    ] {
+        let Ok(resp) = client.get(url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() || resp.content_length().is_some_and(|l| l > 4096) {
+            continue;
+        }
+        let mut resp = resp;
+        let mut body = Vec::new();
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            if body.len() + chunk.len() > 4096 {
+                break;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        if let Ok(s) = std::str::from_utf8(&body)
+            && let Some(code) = s.lines().find_map(|l| l.strip_prefix("loc="))
+            && code.len() == 2
+            && code != "XX"
+            && code.bytes().all(|c| c.is_ascii_uppercase())
+        {
+            return Some(code.to_owned());
+        }
+    }
+    None
 }
 
 fn retain<T>(items: &mut Vec<T>, item: T, limit: usize) {
@@ -87,15 +121,29 @@ pub async fn run(cfg: Config, client: Client) -> Result<()> {
     let (probe_tx, probe_rx) = mpsc::channel(128);
     tokio::spawn(poll(conn.clone(), policy_tx));
     tokio::spawn(schedule_probes(policies.clone(), probe_tx));
-    let reporter = tokio::spawn(report(conn, window_rx, probe_rx));
+    let (country_tx, country_rx) = watch::channel(None);
+    let gc = conn.clone();
+    tokio::spawn(async move {
+        loop {
+            let code = location(&gc.cfg.server, &gc.client).await;
+            let wait = if code.is_some() { 86400 } else { 1800 };
+            if code.is_some() {
+                country_tx.send_replace(code);
+            }
+            sleep(Duration::from_secs(wait)).await;
+        }
+    });
+    let reporter = tokio::spawn(report(conn, window_rx, probe_rx, country_rx));
 
     let mut settings = Policy::default();
     let now = Instant::now();
     let mut cpu = CpuWindow::default();
     cpu.reset(now.into_std());
-    let mut tick = interval_at(now + Duration::from_secs(1), Duration::from_secs(1));
-    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut system = system::Collector::default();
+    let mut cached = Sample::default();
     let mut due = now + Duration::from_secs(settings.report_seconds);
+    let mut cpu_due = now + Duration::from_secs(1);
+    let mut sys_due = now;
     let mut term = signal::unix::signal(signal::unix::SignalKind::terminate())?;
     let interrupt = signal::ctrl_c();
     tokio::pin!(interrupt);
@@ -104,28 +152,49 @@ pub async fn run(cfg: Config, client: Client) -> Result<()> {
             msg = policies.changed() => {
                 msg?;
                 let next = policies.borrow_and_update().clone();
-                if next.report_seconds != settings.report_seconds || next.cpu_mode != settings.cpu_mode {
-                    let now = Instant::now();
-                    due = now + Duration::from_secs(next.report_seconds);
-                    cpu.reset(now.into_std());
+                if next.report_seconds != settings.report_seconds || next.cpu_mode != settings.cpu_mode || next.cpu_sample_seconds!=settings.cpu_sample_seconds {
+                    let now=Instant::now();
+                    due=now+Duration::from_secs(next.report_seconds);
+                    cpu_due=now+Duration::from_secs(next.cpu_sample_seconds);
+                    cpu.set_cadence(next.cpu_sample_seconds);cpu.reset(now.into_std());
+                }
+                if next.system_sample_seconds!=settings.system_sample_seconds || next.report_seconds!=settings.report_seconds || next.interfaces!=settings.interfaces {
+                   sys_due=Instant::now();system=system::Collector::default();
                 }
                 settings = next;
             }
-            _ = tick.tick() => {
+            _ = tokio::time::sleep_until(if settings.cpu_mode==CpuMode::Peak{due.min(cpu_due).min(sys_due)}else{due.min(sys_due)}) => {
                 let now = Instant::now();
-                if settings.cpu_mode == CpuMode::Peak {
+                let stamp=unix_ms();
+                if settings.cpu_mode==CpuMode::Peak && now>=cpu_due {
                     cpu.tick_peak(now.into_std());
+                    cpu_due+=Duration::from_secs(settings.cpu_sample_seconds);
+                    if cpu_due<=now{cpu_due=now+Duration::from_secs(settings.cpu_sample_seconds);}
                 }
-                if now >= due {
-                    let summary = cpu.take(now.into_std(), settings.cpu_mode);
-                    let window = Window { captured: now, at_ms: unix_ms(), cpu: summary, policy: settings.clone() };
-                    if window_tx.try_send(window).is_err() {
-                        eprintln!("上报队列忙，跳过一个采集周期");
-                    }
-                    due += Duration::from_secs(settings.report_seconds);
-                    if due <= now {
-                        due = now + Duration::from_secs(settings.report_seconds);
-                    }
+                let reporting=now>=due;
+                let summary=reporting.then(||{
+                    if settings.cpu_mode==CpuMode::Peak{cpu.close_peak(now.into_std());cpu_due=due+Duration::from_secs(settings.cpu_sample_seconds);}
+                    cpu.take(now.into_std(),settings.cpu_mode)
+                });
+                let sys_interval=if settings.system_sample_seconds==0 {settings.report_seconds}else{settings.system_sample_seconds};
+                if now>=sys_due || (reporting && sys_interval==settings.report_seconds) {
+                    let filters=settings.interfaces.clone();
+                    let mut collector=std::mem::take(&mut system);
+                    if let Ok((collector,reading))=tokio::task::spawn_blocking(move||{
+                        let sample=collector.collect(stamp,now.into_std(),filters.as_deref());(collector,sample)
+                    }).await{cached=reading;system=collector;}else{cached=Sample::default();}
+                    sys_due=if sys_interval==settings.report_seconds {if reporting{due+Duration::from_secs(sys_interval)}else{due}}else{
+                        let next=sys_due+Duration::from_secs(sys_interval);if next<=now{now+Duration::from_secs(sys_interval)}else{next}
+                    };
+                }
+                if let Some(cpu)=summary {
+                    let mut sample=cached.clone();
+                    sample.at_ms=stamp;
+                    match cpu.mode{CpuMode::Peak=>sample.cpu_peak=cpu.value,CpuMode::Average=>sample.cpu_avg=cpu.value}
+                    sample.cpu_covered_ms=cpu.covered_ms;
+                    if window_tx.try_send(Window{sample,version:settings.version}).is_err() {eprintln!("上报队列已满，跳过一个周期");}
+                    due+=Duration::from_secs(settings.report_seconds);
+                    if due<=now{due=now+Duration::from_secs(settings.report_seconds);}
                 }
             }
             _ = term.recv() => break,
@@ -161,35 +230,14 @@ async fn report(
     conn: std::sync::Arc<Connection>,
     mut windows: mpsc::Receiver<Window>,
     mut results: mpsc::Receiver<Probe>,
+    country: watch::Receiver<Option<String>>,
 ) {
-    let host = system::host();
-    let mut system = system::Collector::default();
+    let mut host = system::host();
     let mut samples = Vec::new();
     let mut probes = Vec::new();
     while let Some(w) = windows.recv().await {
-        let Window {
-            captured,
-            at_ms,
-            cpu,
-            policy,
-        } = w;
-        let section = tokio::task::spawn_blocking(move || {
-            let mut sample =
-                system.collect(at_ms, captured.into_std(), policy.interfaces.as_deref());
-            match cpu.mode {
-                CpuMode::Peak => sample.cpu_peak = cpu.value,
-                CpuMode::Average => sample.cpu_avg = cpu.value,
-            }
-            sample.cpu_covered_ms = cpu.covered_ms;
-            (system, sample, policy.version)
-        })
-        .await;
-        let Ok((previous, sample, version)) = section else {
-            eprintln!("读取系统指标失败，重新建立计数器基线");
-            system = system::Collector::default();
-            continue;
-        };
-        system = previous;
+        let Window { sample, version } = w;
+        host.country_code = country.borrow().clone();
         retain(&mut samples, sample, 24);
         while let Ok(probe) = results.try_recv() {
             retain(&mut probes, probe, 128);
@@ -220,8 +268,9 @@ async fn report(
 fn valid_target(task: &Target) -> bool {
     task.enabled
         && (10..=3600).contains(&task.interval_seconds)
-        && (1..=5).contains(&task.attempts)
-        && (100..=5000).contains(&task.timeout_ms)
+        && (1..=20).contains(&task.attempts)
+        && (100..=10000).contains(&task.timeout_ms)
+        && task.attempt_gap_ms <= 10000
         && task.port != 0
         && !task.host.is_empty()
         && matches!(task.family.as_str(), "auto" | "ipv4" | "ipv6")
@@ -242,7 +291,7 @@ async fn connect(task: Target) -> Probe {
     let deadline = Duration::from_millis(task.timeout_ms);
     let addresses = timeout(deadline, lookup_host((task.host.as_str(), task.port))).await;
     if let Ok(Ok(addresses)) = addresses {
-        let addresses: Vec<_> = addresses
+        let mut addresses: Vec<_> = addresses
             .filter(|addr| match task.family.as_str() {
                 "ipv4" => addr.is_ipv4(),
                 "ipv6" => addr.is_ipv6(),
@@ -250,9 +299,15 @@ async fn connect(task: Target) -> Probe {
             })
             .take(16)
             .collect();
+        if task.family == "auto" {
+            addresses.sort_by_key(|a| a.is_ipv6());
+        }
         if !addresses.is_empty() {
             let (mut sum, mut jitter, mut previous) = (0.0, 0.0, None::<f64>);
-            for _ in 0..task.attempts {
+            for i in 0..task.attempts {
+                if i > 0 && task.attempt_gap_ms > 0 {
+                    sleep(Duration::from_millis(task.attempt_gap_ms)).await;
+                }
                 let start = Instant::now();
                 if let Ok(Ok(socket)) =
                     timeout(deadline, TcpStream::connect(addresses.as_slice())).await
@@ -286,6 +341,7 @@ async fn schedule_probes(mut policies: watch::Receiver<Policy>, results: mpsc::S
         target: Target,
         due: Instant,
     }
+    let (mut batch, mut concurrent) = (20, 4);
     let mut plan: BTreeMap<String, Entry> = BTreeMap::new();
     let mut active = HashSet::new();
     let mut running = JoinSet::new();
@@ -299,7 +355,8 @@ async fn schedule_probes(mut policies: watch::Receiver<Policy>, results: mpsc::S
             changed = policies.changed() => {
                 if changed.is_err() { return }
                 let mut next = BTreeMap::new();
-                for target in policies.borrow_and_update().targets.iter().filter(|t| valid_target(t)) {
+                let policy=policies.borrow_and_update();batch=policy.task_batch;concurrent=policy.probe_concurrency;
+                for target in policy.targets.iter().filter(|t| valid_target(t)) {
                     let due = plan.get(&target.id)
                         .filter(|old| old.target.revision == target.revision)
                         .map_or_else(|| {
@@ -311,7 +368,8 @@ async fn schedule_probes(mut policies: watch::Receiver<Policy>, results: mpsc::S
                 plan = next;
             }
             due = tick.tick() => {
-                while running.len() < 4 {
+                for _ in 0..batch {
+                    if running.len()>=concurrent {break}
                     let Some((id, entry)) = plan.iter_mut()
                         .filter(|(id, entry)| entry.due <= due && !active.contains(*id))
                         .min_by_key(|(_, entry)| entry.due)

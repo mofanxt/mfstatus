@@ -74,8 +74,7 @@ func TestControlAndAgentLifecycle(t *testing.T) {
 
 	var group model.Group
 	call("POST", "/api/groups", map[string]string{"name": "测试分组"}, &group, 200, false, "")
-	settings := model.NodeSettings{Name: "测试节点", GroupID: &group.ID, Enabled: true,
-		QuotaBytes: 10000, CostMinor: ptr(int64(500)), Currency: "USD", DueDate: now.AddDate(0, 0, 5).Format(dateLayout)}
+	settings := model.NodeSettings{Name: "测试节点", GroupID: &group.ID, Enabled: true}
 	call("POST", "/api/nodes", settings, &node, 200, false, "")
 	if len(node.ID) != 24 || len(node.Token) != 43 {
 		t.Fatal("节点凭据未签发")
@@ -83,7 +82,7 @@ func TestControlAndAgentLifecycle(t *testing.T) {
 
 	endpoint := "/api/nodes/" + node.ID
 	var result map[string]string
-	target := model.Target{Name: "受控测试目标", Host: "127.0.0.1", Port: 443, Enabled: true, NodeIDs: []string{node.ID}}
+	target := model.Target{Name: "受控测试目标", Host: "127.0.0.1", Port: 443, Attempts: 3, Enabled: true, NodeIDs: []string{node.ID}}
 	call("POST", "/api/targets", target, &result, 200, false, "")
 	targetID := result["id"]
 	var policy model.Policy
@@ -102,9 +101,9 @@ func TestControlAndAgentLifecycle(t *testing.T) {
 	call("POST", "/api/agent/report", report, nil, 200, true, "")
 	var saved model.Node
 	call("GET", endpoint, nil, &saved, 200, false, "")
-	if !saved.Online || saved.AppliedVersion != policy.Version || saved.Traffic.UsedBytes != 750 ||
+	if !saved.Online || saved.AppliedVersion != policy.Version ||
 		saved.Latest.CPUAvg != nil || *saved.Latest.CPUPeak != 76 {
-		t.Fatal("峰值上报、版本确认或流量去重不正确")
+		t.Fatal("峰值上报、版本确认不正确")
 	}
 	var probes []model.Probe
 	call("GET", "/api/probes/latest", nil, &probes, 200, false, "")
@@ -132,8 +131,8 @@ func TestControlAndAgentLifecycle(t *testing.T) {
 	saved = model.Node{}
 	call("GET", endpoint, nil, &saved, 200, false, "")
 	if saved.Latest == nil || saved.Latest.CPUPeak != nil || *saved.Latest.CPUAvg != 10 ||
-		saved.Traffic.UsedBytes != 1000 || saved.AppliedVersion != saved.ConfigVersion {
-		t.Fatal("平均值回读、旧批次防回退或累计错误")
+		saved.AppliedVersion != saved.ConfigVersion {
+		t.Fatal("平均值回读、旧批次防回退错误")
 	}
 	var history metricHistory
 	call("GET", endpoint+"/history", nil, &history, 200, false, "")
@@ -141,16 +140,8 @@ func TestControlAndAgentLifecycle(t *testing.T) {
 		t.Fatal("切换方式后的历史缺失")
 	}
 
-	calibration := map[string]any{"used_bytes": 1200, "period_start": saved.Traffic.Start}
-	call("POST", endpoint+"/calibration", calibration, nil, 200, false, "")
-	payment := model.Payment{PaidDate: now.Format(dateLayout), DueDate: now.AddDate(0, 1, 5).Format(dateLayout), Amount: 500, Currency: "USD"}
-	call("POST", endpoint+"/payments", payment, nil, 200, false, "")
-	call("POST", endpoint+"/payments", payment, nil, 409, false, "")
-	call("GET", endpoint, nil, &saved, 200, false, "")
-	if saved.Traffic.UsedBytes != 1200 || saved.DueDate != payment.DueDate {
-		t.Fatal("流量校准或续费到期日未生效")
-	}
-
+	call("GET", endpoint+"/payments", nil, nil, 404, false, "")
+	call("POST", endpoint+"/calibration", nil, nil, 404, false, "")
 	var rotated addNode
 	call("POST", endpoint+"/token", nil, &rotated, 200, false, "")
 	call("GET", "/api/agent/policy", nil, nil, 401, true, "")
@@ -160,17 +151,93 @@ func TestControlAndAgentLifecycle(t *testing.T) {
 	call("GET", "/api/nodes", nil, nil, 401, false, "")
 }
 
-func TestCycleClampsResetDay(t *testing.T) {
-	zone := time.FixedZone("UTC+8", 8*3600)
-	first := time.Date(2026, time.February, 27, 23, 55, 0, 0, zone)
-	a, b := cycle(first, 31)
-	if a != "2026-01-31" || b != "2026-02-28" {
-		t.Fatalf("意外的短月账期 %s - %s", a, b)
+func ptr[T any](value T) *T { return &value }
+
+func TestEnrollmentScopeRetryAndExpiry(t *testing.T) {
+	app, e := New(Options{Database: ":memory:", Password: "synthetic test password", Zone: time.UTC, MetricDays: 1, ProbeDays: 1})
+	if e != nil {
+		t.Fatal(e)
 	}
-	a, b = cycle(first.Add(10*time.Minute), 31)
-	if a != "2026-02-28" || b != "2026-03-31" {
-		t.Fatalf("意外的新账期 %s - %s", a, b)
+	defer app.Close()
+	s := app.store
+	ctx := t.Context()
+	now := time.Now()
+	n, _ := s.saveNode(ctx, "", model.NodeSettings{Name: "测试", Enabled: true})
+	other, _ := s.saveNode(ctx, "", model.NodeSettings{Name: "另一个", Enabled: true})
+	first, _ := s.issueGrant(ctx, n.ID, now)
+	second, _ := s.issueGrant(ctx, n.ID, now)
+	key := secret()
+	for _, tc := range []struct {
+		id, g, k string
+		at       time.Time
+		ok       bool
+	}{{n.ID, first.Grant, key, now, false}, {other.ID, second.Grant, key, now, false}, {n.ID, second.Grant, key, now, true}, {n.ID, second.Grant, key, now, true}, {n.ID, second.Grant, secret(), now, false}, {n.ID, second.Grant, key, now.Add(16 * time.Minute), false}} {
+		if err := s.claimGrant(ctx, tc.id, tc.g, tc.k, tc.at); (err == nil) != tc.ok {
+			t.Fatal("授权范围、重试或过期校验失败", err)
+		}
+	}
+	if _, e = s.policy(ctx, n.ID, n.Token); e == nil {
+		t.Fatal("旧节点密钥仍可使用")
+	}
+	if _, e = s.policy(ctx, n.ID, key); e != nil {
+		t.Fatal(e)
+	}
+	g, _ := s.issueGrant(ctx, n.ID, now)
+	if _, e = s.rotateToken(ctx, n.ID); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.claimGrant(ctx, n.ID, g.Grant, key, now); e == nil {
+		t.Fatal("手动轮换未撤销待用授权")
 	}
 }
 
-func ptr[T any](value T) *T { return &value }
+func TestReadOnlyVisibility(t *testing.T) {
+	app, e := New(Options{Database: ":memory:", Password: "synthetic test password", Zone: time.UTC, MetricDays: 1, ProbeDays: 1})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer app.Close()
+	s := app.store
+	ctx := t.Context()
+	priv, _ := s.saveNode(ctx, "", model.NodeSettings{Name: "私有", Enabled: true})
+	pub, _ := s.saveNode(ctx, "", model.NodeSettings{Name: "公开", Enabled: true, Public: true, CountryOverride: "JP", Note: "仅运维可见"})
+	id, _ := s.saveTarget(ctx, "", model.Target{Name: "混合任务", Host: "internal.example", Port: 443, Enabled: true, NodeIDs: []string{priv.ID, pub.ID}})
+	fetch := func(path string) (int, string) {
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w.Code, w.Body.String()
+	}
+	c, b := fetch("/api/status")
+	if c != 200 || !strings.Contains(b, "公开") || !strings.Contains(b, "JP") || !strings.Contains(b, id) {
+		t.Fatal("缺少公开数据")
+	}
+	for _, v := range []string{"私有", "仅运维可见", priv.ID, "internal.example", "key_hash", "quota_bytes", "due_date"} {
+		if strings.Contains(b, v) {
+			t.Fatal("公开视图返回了受限字段")
+		}
+	}
+	for _, path := range []string{"/api/status/nodes/" + priv.ID + "/history", "/api/status/targets/" + id + "/history?node=" + priv.ID} {
+		if c, _ := fetch(path); c != 404 {
+			t.Fatal("私有历史可见")
+		}
+	}
+	if c, _ := fetch("/api/status/nodes/" + pub.ID + "/history"); c != 200 {
+		t.Fatal("公开历史无法访问")
+	}
+}
+func TestProxyCountrySource(t *testing.T) {
+	c, e := openCountries("", "127.0.0.1/32,192.0.2.0/24")
+	if e != nil {
+		t.Fatal(e)
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "127.0.0.1:80"
+	r.Header.Set("X-Forwarded-For", "10.0.0.9, 198.51.100.7, 192.0.2.5")
+	if ip := c.peer(r).String(); ip != "198.51.100.7" {
+		t.Fatal(ip)
+	}
+	r.RemoteAddr = "203.0.113.9:45"
+	if ip := c.peer(r).String(); ip != "203.0.113.9" {
+		t.Fatal(ip)
+	}
+}

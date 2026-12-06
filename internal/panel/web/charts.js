@@ -47,8 +47,8 @@ export function plot(root, data, series, options = {}) {
     }
     const y = n => bottom - ((n - lower) / Math.max(1, upper - lower)) * (bottom - top);
     ctx.font = "10px ui-monospace, monospace";
-    ctx.fillStyle = "#93a7c2";
-    ctx.strokeStyle = "#283a52";
+    ctx.fillStyle = "#969696";
+    ctx.strokeStyle = "#292929";
     ctx.lineWidth = 1;
     ctx.textBaseline = "middle";
     ctx.textAlign = "right";

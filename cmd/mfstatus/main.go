@@ -25,7 +25,10 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:8080", "控制台监听地址")
 	database := flag.String("db", "data/mfstatus.sqlite", "SQLite 文件")
 	passwordFile := flag.String("password-file", "", "管理员密码文件，须为普通文件且权限 0600")
-	timezone := flag.String("timezone", "Asia/Taipei", "流量账期和续费日期时区")
+	country := flag.String("country-db", os.Getenv("MFSTATUS_COUNTRY_DB"), "可选的 DB-IP 或 GeoIP Country MMDB")
+	trusted := flag.String("trusted-proxies", os.Getenv("MFSTATUS_TRUSTED_PROXIES"), "允许传递来源地址的代理 CIDR，逗号分隔")
+	agentDir := flag.String("agent-dir", "/agents", "可下载的 Rust Agent 文件目录")
+	timezone := flag.String("timezone", "Asia/Taipei", "面板显示时区")
 	metricDays := flag.Int("metric-days", 31, "指标保留天数")
 	probeDays := flag.Int("probe-days", 14, "TCPing 记录保留天数")
 	insecure := flag.Bool("dev-http", false, "为回环测试开启 HTTP 登录")
@@ -69,7 +72,7 @@ func main() {
 		password = strings.TrimRight(string(body), "\r\n")
 	}
 	app, err := panel.New(panel.Options{
-		Database: *database, Password: password, Zone: zone, MetricDays: *metricDays, ProbeDays: *probeDays,
+		CountryFile: *country, TrustedProxies: *trusted, AgentDir: *agentDir, Database: *database, Password: password, Zone: zone, MetricDays: *metricDays, ProbeDays: *probeDays,
 		AllowInsecureCookie: *insecure, Demo: *demo,
 	})
 	if err != nil {

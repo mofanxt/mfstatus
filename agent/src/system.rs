@@ -29,6 +29,7 @@ pub fn host() -> Host {
             .map(usize::from)
             .unwrap_or(1),
         version: VERSION,
+        country_code: None,
     }
 }
 
@@ -61,6 +62,7 @@ impl Collector {
         let (tcp, established) = tcp();
         let mut s = Sample {
             at_ms: stamp,
+            system_at_ms: stamp,
             mem: memory,
             mem_total: total,
             swap,
@@ -159,14 +161,13 @@ fn memory() -> (Option<f64>, Option<f64>, Option<u64>) {
             .sum()
     });
     let mem_pct = total.map(|n| 100.0 * n.saturating_sub(available) as f64 / n as f64);
-    let swap = counters
-        .get("SwapTotal")
-        .copied()
-        .filter(|n| *n > 0)
-        .map(|n| {
-            let free = counters.get("SwapFree").copied().unwrap_or(0);
-            100.0 * n.saturating_sub(free) as f64 / n as f64
-        });
+    let swap = counters.get("SwapTotal").copied().map(|n| {
+        if n == 0 {
+            return 0.0;
+        }
+        let free = counters.get("SwapFree").copied().unwrap_or(0);
+        100.0 * n.saturating_sub(free) as f64 / n as f64
+    });
     (mem_pct, swap, total)
 }
 

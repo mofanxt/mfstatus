@@ -1,3 +1,4 @@
+import {region,flag} from "./country.js";
 import {h, btn, field, toggle, fieldset, showDialog, table, cell, notice, integer} from "./forms.js";
 import {plot, clearCharts} from "./charts.js";
 
@@ -23,7 +24,7 @@ const active = n => n.online ? n.latest : null;
 const cpuValue = sample => sample?.cpu_peak ?? sample?.cpu_avg ?? null;
 const cpuModeText = mode => mode === "average" ? "平均值" : "峰值";
 const observedMode = (sample, configured) => sample?.cpu_peak != null ? "peak" : sample?.cpu_avg != null ? "average" : configured;
-const cpuModes = [["peak", "峰值（1 秒采样）"], ["average", "平均值（上报周期）"]];
+const cpuModes = [["peak", "峰值（按采集间隔）"], ["average", "平均值（上报周期）"]];
 let refreshing = false;
 let loggedIn = false;
 
@@ -47,10 +48,6 @@ function rate(n) {
   }
 }
 
-function amount(value, currency) {
-  return Number.isSafeInteger(value) && currency ? currency + " " + (value / 100).toFixed(2) : "—";
-}
-
 async function api(url, method = "GET", data) {
   const response = await fetch(url, {
     method,
@@ -66,7 +63,7 @@ async function api(url, method = "GET", data) {
 
 function loginView(message = "") {
   loggedIn = false;
-  topbar.hidden = true;
+  topbar.hidden = true; document.body.classList.add("signed-out");
   if (modal.open) modal.close();
   clearCharts();
   const input = field("管理员密码", "password", {type: "password", autocomplete: "current-password", required: true});
@@ -79,7 +76,7 @@ function loginView(message = "") {
     try {
       await api("/api/session", "POST", {password: new FormData(form).get("password")});
       loggedIn = true;
-      topbar.hidden = false;
+      topbar.hidden = false; document.body.classList.remove("signed-out");
       await refresh();
     } catch (err) {
       error.textContent = err.message;
@@ -93,10 +90,11 @@ function loginView(message = "") {
 
 function route() {
   const [page, id = ""] = location.hash.slice(1).split("/");
-  return [["overview", "nodes", "network", "billing"].includes(page) ? page : "overview", id];
+  return [["overview", "nodes", "network"].includes(page) ? page : "overview", id];
 }
 
 function applyNav(page) {
+  document.querySelector("#crumb").textContent=({overview:"监控总览",nodes:"服务器列表",network:"监控目标"})[page]||"监控总览";
   for (const link of topbar.querySelectorAll("[data-page]")) {
     if (link.dataset.page === page) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -147,7 +145,7 @@ function nodeState(n) {
 }
 
 function nodeLink(n) {
-  return h("a", {href: "#nodes/" + n.id, class: "node-link"}, n.name);
+  return h("a", {href: "#nodes/" + n.id, class: "node-link"}, flag(n.country_override||n.host.country_code), " ", n.name);
 }
 
 function stats(...items) {
@@ -159,25 +157,10 @@ function sumAvailable(rows, key) {
   return values.length ? values.reduce((a, b) => a + b, 0) : null;
 }
 
-function dueLabel(n) {
-  return n.days_due == null ? "未设置" : n.days_due < 0 ? "逾期 " + -n.days_due + " 天" :
-    n.days_due === 0 ? "今天到期" : n.days_due + " 天后到期";
-}
-
-function dueSoon(n) {
-  return n.days_due != null && n.days_due <= (n.billing_period === "yearly" ? 15 : 7);
-}
-
-function quotaRatio(n) {
-  return n.quota_bytes > 0 ? 100 * n.traffic.used_bytes / n.quota_bytes : null;
-}
-
 function warnings() {
   return state.nodes.flatMap(n => {
     const result = [];
     if (n.enabled && n.last_seen_ms && !n.online) result.push({n, title: "节点离线", text: timestamp(n.last_seen_ms), style: "offline"});
-    if (quotaRatio(n) >= n.traffic_warn) result.push({n, title: "流量告警", text: percent(quotaRatio(n)), style: "warning"});
-    if (dueSoon(n)) result.push({n, title: "续费提醒", text: dueLabel(n), style: "warning"});
     return result;
   }).sort((a, b) => a.style.localeCompare(b.style));
 }
@@ -277,7 +260,7 @@ function nodeTable(nodes, manage) {
       cell([nodeLink(n), h("small", {}, groupName(n))]),
       cell(nodeState(n)), cell([percent(cpuValue(value)), h("small", {}, cpuModeText(observedMode(value, n.cpu_mode)))], "numeric"),
       cell(meter(value?.mem)), cell(rate(value?.rx_bps), "numeric"), cell(rate(value?.tx_bps), "numeric"),
-      manage ? cell(btn("编辑", () => nodeForm(n), "small")) : cell(shortTime(n.last_seen_ms), "numeric"));
+      manage ? cell(h("div",{class:"actions"},btn("编辑", () => nodeForm(n), "small"),btn("安装",()=>installDialog(n.id),"small",{disabled:!n.enabled}))) : cell(shortTime(n.last_seen_ms), "numeric"));
   });
   return table(headers, rows, manage && state.nodes.length ? "没有匹配的节点" : "还没有节点。添加节点后即可连接 Agent。");
 }
@@ -352,16 +335,37 @@ function batchDialog() {
     h("div", {}, h("p", {class: "note"}, "留空的字段保持原值。"),
       fieldset("间隔", field("监控上报（秒）", "report", {type: "number", min: 10, max: 3600}),
         field("任务轮询（秒）", "poll", {type: "number", min: 10, max: 3600}),
-        field("CPU 上报方式", "cpu_mode", {value: ""}, [["", "保持原值"], ...cpuModes]))),
+        field("CPU 上报方式", "cpu_mode", {value: ""}, [["", "保持原值"], ...cpuModes]), ...advanced(null,true))),
     async form => {
       const result = await api("/api/nodes/settings", "PATCH", {ids, report_seconds: integer(form.get("report")), poll_seconds: integer(form.get("poll")),
-        cpu_mode: form.get("cpu_mode") || null});
+        ...advancedValues(form),cpu_mode: form.get("cpu_mode") || null});
       state.selected.clear();
       await refresh();
       notice("已保存 " + result.updated + " 个节点的设置");
     });
 }
 
+const policyFields=[
+  ["cpu_sample_seconds","CPU 峰值采集（秒）",1,1,3600],
+  ["system_sample_seconds","常规指标采集（秒，0 跟随上报）",0,0,3600],
+  ["task_batch","每批最多派发的探测任务",20,1,64],
+  ["probe_concurrency","最多同时探测的目标",4,1,32],
+];
+const advanced=(n,batch=false)=>policyFields.map(([key,label,def,min,max])=>field(label,key,{type:"number",min,max,value:batch?"":n?.[key]??def,required:!batch}));
+const advancedValues=form=>Object.fromEntries(policyFields.map(([key])=>[key,integer(form.get(key))]));
+async function installDialog(id){
+  try {
+    if(location.protocol!=="https:"){showDialog("一键安装",h("p", {class:"note"},"请通过 HTTPS 管控入口签发安装命令。"));return;}
+    const grant=await api(path("nodes",id,"enrollment"),"POST");
+    const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
+    const cmd=`(set -eu; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl --proto '=https' -fsS ${quote(location.origin+'/install.sh')} -o "$f"; printf '%s\\n' ${quote(grant.grant)} | sh "$f" ${quote(location.origin)} ${quote(id)})`;
+    showDialog("一键安装 Rust Agent",[
+       h("p",{class:"note"},"在目标 Linux 主机以 root 执行。授权仅限此节点，15 分钟有效。已有相同节点配置可以安全重试。"),
+       h("div",{class:"secret-box"},h("code",{},cmd),btn("复制安装命令",async()=>{try{await navigator.clipboard.writeText(cmd);notice("已复制安装命令");}catch{notice("请选中文本复制",true);}})),
+       h("p",{class:"note"},"脚本验证下载文件，安装系统服务并设置开机启动。"),
+    ]);
+  }catch(e){notice(e.message,true);}
+}
 function nodeForm(n) {
   const content = [
     h("div", {class: "form-grid"}, field("节点名称", "name", {value: n?.name, maxlength: 80, required: true}),
@@ -372,29 +376,21 @@ function nodeForm(n) {
       field("监控上报（秒）", "report_seconds", {value: n?.report_seconds ?? 30, type: "number", min: 10, max: 3600, required: true}),
       field("任务轮询（秒）", "poll_seconds", {value: n?.poll_seconds ?? 60, type: "number", min: 10, max: 3600, required: true}),
       field("CPU 上报方式", "cpu_mode", {value: n?.cpu_mode || "peak"}, cpuModes),
-      field("计量接口（逗号分隔）", "interfaces", {value: n?.interfaces?.join(", ") || "", placeholder: "自动选择默认路由接口"})),
-    fieldset("流量与续费",
-      field("流量配额（GB）", "quota", {value: n?.quota_bytes ? n.quota_bytes / 1e9 : "", type: "number", min: 0, step: "any", placeholder: "留空表示不限"}),
-      field("每月重置日", "reset_day", {value: n?.reset_day ?? 1, type: "number", min: 1, max: 31, required: true}),
-      field("计量方向", "direction", {value: n?.direction ?? "sum"}, [["sum", "收发合计"], ["rx", "仅下载"], ["tx", "仅上传"], ["max", "单向较大值"]]),
-      field("配额告警阈值（%）", "traffic_warn", {value: n?.traffic_warn ?? 80, type: "number", min: 1, max: 100, required: true}),
-      field("到期日", "due_date", {value: n?.due_date, type: "date"}),
-      field("付款周期", "billing_period", {value: n?.billing_period ?? ""}, [["", "未设置"], ["monthly", "月付"], ["yearly", "年付"], ["other", "其他"]]),
-      field("续费金额", "cost", {value: n?.cost_minor != null ? n.cost_minor / 100 : "", type: "number", min: 0, step: "0.01"}),
-      field("币种", "currency", {value: n?.currency, maxlength: 3, placeholder: "USD"})),
+      field("网速接口（逗号分隔）", "interfaces", {value: n?.interfaces?.join(", ") || "", placeholder: "自动选择默认路由接口"})),
+    fieldset("采集与任务", ...advanced(n)),
+    fieldset("国家与可见范围",field("国家或地区代码", "country", {value:n?.country_override, maxlength:2,placeholder:"自动识别，可手动填写 CN、HK 等"}),
+      toggle("在未登录的前台公开此节点", "public", n?.public ?? false)),
   ];
   showDialog(n ? "编辑节点" : "添加节点", content, async form => {
     const p = {
       name: form.get("name"), group_id: integer(form.get("group_id")), note: form.get("note"),
       enabled: form.has("enabled"), report_seconds: integer(form.get("report_seconds")), poll_seconds: integer(form.get("poll_seconds")),
       cpu_mode: form.get("cpu_mode"), interfaces: form.get("interfaces").split(/[,，]/).map(value => value.trim()).filter(Boolean),
-      due_date: form.get("due_date"), billing_period: form.get("billing_period"), currency: form.get("currency"),
-      cost_minor: integer(form.get("cost"), 100), quota_bytes: integer(form.get("quota"), 1e9) ?? 0,
-      reset_day: integer(form.get("reset_day")), direction: form.get("direction"), traffic_warn: integer(form.get("traffic_warn")),
+      ...advancedValues(form),sort_order:n?.sort_order??0, country_override:form.get("country").trim().toUpperCase(),public:form.has("public"),
     };
     const out = await api(n ? path("nodes", n.id) : path("nodes"), n ? "PUT" : "POST", p);
     await refresh();
-    if (!n) credential(out);
+    if (!n) await installDialog(out.id);
     else notice("节点设置已保存");
   }, n ? "保存" : "创建节点");
 }
@@ -426,7 +422,7 @@ function detail(id) {
     cell([h("strong", {}, v.mount), h("small", {}, v.device)]), cell(v.fs), cell(bytes(v.used), "numeric"), cell(bytes(v.available), "numeric"),
     cell(bytes(v.total), "numeric"), cell(meter(v.total > 0 ? 100 * v.used / v.total : null)))), "暂无挂载点数据");
   const interfaces = table(["网卡", "累计接收", "累计发送", "计量"], (last?.interfaces || []).map(i => h("tr", {},
-    cell(i.name), cell(bytes(i.rx_counter), "numeric"), cell(bytes(i.tx_counter), "numeric"), cell(i.selected ? "计入配额" : "—"))),
+    cell(i.name), cell(bytes(i.rx_counter), "numeric"), cell(bytes(i.tx_counter), "numeric"), cell(i.selected ? "用于网速" : "—"))),
   "暂无网卡数据");
   const range = rangePicker(state.hours, state.metric_days, hours => { state.hours = hours; render(); });
   const charts = [
@@ -443,8 +439,8 @@ function detail(id) {
     ["最高传感器温度", [{key: "temp_c", label: "温度", color: "amber"}], {format: n => fixed(n, "°")}],
   ].map(([title, series, options]) => ({...chartPanel(title), title, series, options}));
   main.replaceChildren(
-    pageHeader(n.name, groupName(n) + " · " + timestamp(n.last_seen_ms), [nodeState(n), btn("编辑节点", () => nodeForm(n)),
-      btn("轮换密钥", async () => {
+    pageHeader(n.name, region(n.country_override||n.host.country_code)+" · "+(n.country_override?"手动指定":"自动识别")+" · "+groupName(n) + " · " + timestamp(n.last_seen_ms), [nodeState(n), btn("编辑节点", () => nodeForm(n)),
+      btn("一键安装",()=>installDialog(n.id),"",{disabled:!n.enabled}), btn("轮换密钥", async () => {
         if (!window.confirm("轮换密钥后，旧 Agent 凭据立即失效。继续？")) return;
         try {
           const result = await api(path("nodes", n.id, "token"), "POST");
@@ -490,6 +486,14 @@ async function network(id) {
   try {
     const [targets, latest] = await Promise.all([api("/api/targets"), api("/api/probes/latest")]);
     if (!content.isConnected) return;
+    if (!id && targets.length) {
+      const rows=targets.map(t=>{const round=latest.filter(p=>p.target_id===t.id && Date.now()-p.at_ms<=Math.max(180,t.interval_seconds*3+60)*1000);
+        const sent=round.reduce((s,p)=>s+p.sent,0),ok=round.reduce((s,p)=>s+p.ok,0);
+        const mean=ok?round.reduce((s,p)=>s+(p.mean_ms||0)*p.ok,0)/ok:null;
+        return h("tr",{},cell(h("a",{href:"#network/"+t.id},t.name)),cell(t.host+":"+t.port),cell(t.region),cell("TCPing"),cell((t.node_ids?.length||0)+" 节点"),
+         cell(t.enabled?(sent?(ok===sent?"正常":ok?"部分失败":"失败"):"待采样"):"停用"),cell(fixed(mean," ms")),cell(sent?percent(100*ok/sent):"—"),cell(h("div",{class:"actions"},btn("编辑",()=>targetForm(t),"small"),h("a",{href:"#network/"+t.id,class:"button small"},"查看"))));
+      });content.replaceChildren(h("section",{class:"panel"},panelHeader("监控目标列表",h("span",{class:"tag"},targets.length+" 个目标")),table(["名称","地址","分组","类型","节点","状态","响应时间","成功率","操作"],rows)));return;
+    }
     const chosen = targets.find(t => t.id === id) || targets[0];
     if (!chosen) {
       content.replaceChildren(h("section", {class: "panel"}, h("p", {class: "empty"}, "添加 TCPing 目标后分配探测来源节点。")));
@@ -555,8 +559,9 @@ function targetForm(t) {
       field("TCP 端口", "port", {value: t?.port ?? 443, type: "number", min: 1, max: 65535, required: true}),
       field("地址族", "family", {value: t?.family ?? "auto"}, [["auto", "自动"], ["ipv4", "IPv4"], ["ipv6", "IPv6"]]),
       field("周期（秒）", "interval", {value: t?.interval_seconds ?? 60, type: "number", min: 10, max: 3600, required: true}),
-      field("每轮尝试次数", "attempts", {value: t?.attempts ?? 3, type: "number", min: 1, max: 5, required: true}),
-      field("单次超时（毫秒）", "timeout", {value: t?.timeout_ms ?? 1500, type: "number", min: 100, max: 5000, required: true})),
+      field("每轮尝试次数", "attempts", {value: t?.attempts ?? 8, type: "number", min: 1, max: 20, required: true}),
+      field("轮内尝试间隔（毫秒）","gap",{value:t?.attempt_gap_ms??200,type:"number",min:0,max:10000,required:true}),
+      field("单次超时（毫秒）", "timeout", {value: t?.timeout_ms ?? 5000, type: "number", min: 100, max: 10000, required: true})),
     fieldset("来源节点", state.nodes.map(n => toggle(n.name, "node_ids", t?.node_ids?.includes(n.id) || false, n.id))),
     h("div", {class: "toolbar"}, toggle("启用探测目标", "enabled", t?.enabled ?? true),
       t ? btn("删除目标", async () => {
@@ -571,94 +576,15 @@ function targetForm(t) {
   ];
   showDialog(t ? "编辑探测目标" : "添加探测目标", fields, async form => {
     const args = {
-      name: form.get("name"), region: form.get("region"), host: form.get("host"), port: integer(form.get("port")),
+      name: form.get("name"), sort_order:t?.sort_order??0,region: form.get("region"), host: form.get("host"), port: integer(form.get("port")),
       family: form.get("family"), enabled: form.has("enabled"), interval_seconds: integer(form.get("interval")),
-      attempts: integer(form.get("attempts")), timeout_ms: integer(form.get("timeout")), node_ids: form.getAll("node_ids"),
+      attempt_gap_ms:integer(form.get("gap")), attempts: integer(form.get("attempts")), timeout_ms: integer(form.get("timeout")), node_ids: form.getAll("node_ids"),
     };
     const out = await api(t ? path("targets", t.id) : path("targets"), t ? "PUT" : "POST", args);
     location.hash = "network/" + out.id;
     await refresh();
     notice("探测目标已保存");
   });
-}
-
-function billing() {
-  const quotas = state.nodes.filter(n => n.quota_bytes > 0);
-  const due = state.nodes.filter(n => n.days_due != null).sort((a, b) => a.days_due - b.days_due);
-  const quotaRows = quotas.map(n => h("tr", {},
-    cell([nodeLink(n), h("small", {}, n.traffic.start + " 至 " + n.traffic.end + " 前")]),
-    cell(bytes(n.traffic.rx_bytes), "numeric"), cell(bytes(n.traffic.tx_bytes), "numeric"),
-    cell([bytes(n.traffic.used_bytes) + " / " + bytes(n.quota_bytes), h("small", {}, directionText(n.direction))], "numeric"),
-    cell(meter(quotaRatio(n), n.traffic_warn)), cell(btn("校准", () => calibrationDialog(n), "small"))));
-  const leaseRows = due.map(n => h("tr", {}, cell([nodeLink(n), h("small", {}, groupName(n))]), cell(n.due_date, "numeric"),
-    cell(dueSoon(n) ? badge(dueLabel(n), n.days_due < 0 ? "offline" : "warning") : dueLabel(n)),
-    cell([amount(n.cost_minor, n.currency), h("small", {}, ({monthly: "月付", yearly: "年付", other: "其他"})[n.billing_period] || "—")], "numeric"),
-    cell(h("div", {class: "actions"}, btn("登记续费", () => paymentForm(n), "small"), btn("记录", () => paymentHistory(n), "small")))));
-  main.replaceChildren(
-    pageHeader("流量与续费", "账期和到期日按 " + state.timezone + " 计算", [h("a", {href: "#nodes", class: "button"}, "节点设置")]),
-    stats(stat("已配置配额", quotas.length + " 个", "按节点账期累计"),
-      stat("配额告警", quotas.filter(n => quotaRatio(n) >= n.traffic_warn).length + " 个", "达到配置的告警阈值", "warning"),
-      stat("追踪续费", due.length + " 个", "已填写到期日"),
-      stat("即将到期", due.filter(dueSoon).length + " 个", "月付 7 天 · 年付 15 天", "warning")),
-    h("section", {class: "panel section"}, panelHeader("账期流量"), table(["节点 / 账期", "接收", "发送", "已用 / 配额", "使用率", "操作"],
-      quotaRows, "给节点设置流量配额后即可查看账期用量。")),
-    h("section", {class: "panel section"}, panelHeader("续费清单"), table(["节点", "到期日", "状态", "续费费用", "操作"],
-      leaseRows, "在节点设置中填写到期日。")));
-}
-
-function directionText(key) {
-  return ({rx: "仅下载", tx: "仅上传", max: "单向较大值", sum: "收发合计"})[key];
-}
-
-function calibrationDialog(n) {
-  showDialog("校准账期用量", [
-    h("p", {class: "note"}, n.name + " · " + n.traffic.start + " 至 " + n.traffic.end + " 前 · " + directionText(n.direction)),
-    field("当前账期实际已用（GB）", "used", {value: n.traffic.used_bytes / 1e9, type: "number", min: 0, step: "any", required: true}),
-  ], async form => {
-    await api(path("nodes", n.id, "calibration"), "POST", {used_bytes: integer(form.get("used"), 1e9), period_start: n.traffic.start});
-    await refresh();
-    notice("已校准本期流量");
-  });
-}
-
-function localDate(at) {
-  return new Intl.DateTimeFormat("en-CA", {timeZone: state.timezone, year: "numeric", month: "2-digit", day: "2-digit"}).format(at);
-}
-
-function suggestedDate(n) {
-  if (!n.due_date || !["monthly", "yearly"].includes(n.billing_period)) return "";
-  const [year, month, day] = n.due_date.split("-").map(Number);
-  const months = n.billing_period === "yearly" ? 12 : 1;
-  const last = new Date(Date.UTC(year, month - 1 + months + 1, 0)).getUTCDate();
-  return new Date(Date.UTC(year, month - 1 + months, Math.min(day, last))).toISOString().slice(0, 10);
-}
-
-function paymentForm(n) {
-  showDialog("登记续费", [
-    h("p", {class: "note"}, n.name + " · 当前到期日 " + n.due_date),
-    h("div", {class: "form-grid"},
-      field("付款日", "paid", {type: "date", value: localDate(state.now_ms), required: true}),
-      field("续费后到期日", "due", {type: "date", value: suggestedDate(n), required: true}),
-      field("金额", "amount", {type: "number", min: 0, step: "0.01", value: n.cost_minor == null ? "" : n.cost_minor / 100, required: true}),
-      field("币种", "currency", {value: n.currency, maxlength: 3, required: true})),
-    field("备注", "note", {rows: 2, maxlength: 500}),
-  ], async form => {
-    await api(path("nodes", n.id, "payments"), "POST", {
-      paid_date: form.get("paid"), due_date: form.get("due"), amount: integer(form.get("amount"), 100),
-      currency: form.get("currency"), note: form.get("note"),
-    });
-    await refresh();
-    notice("已登记续费并更新到期日");
-  });
-}
-
-async function paymentHistory(n) {
-  try {
-    const records = await api(path("nodes", n.id, "payments"));
-    showDialog(n.name + " · 续费记录", table(["付款日", "续费后到期日", "金额", "备注"], records.map(p =>
-      h("tr", {}, cell(p.paid_date, "numeric"), cell(p.due_date, "numeric"), cell(amount(p.amount, p.currency), "numeric"), cell(p.note || "—"))),
-    "暂时没有付款记录"));
-  } catch (err) { notice(err.message, true); }
 }
 
 function render() {
@@ -672,7 +598,6 @@ function render() {
       else nodeList();
       break;
     case "network": network(id); break;
-    case "billing": billing(); break;
     default: dashboard();
   }
 }
@@ -700,7 +625,7 @@ try {
   const session = await api("/api/session");
   if (session.logged_in) {
     loggedIn = true;
-    topbar.hidden = false;
+    topbar.hidden = false; document.body.classList.remove("signed-out");
     await refresh();
   } else loginView();
 } catch (err) {

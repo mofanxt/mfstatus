@@ -9,3 +9,6 @@ agent
 deploy/data
 deploy/secrets
 agent.json
+
+deploy/agents
+deploy/geo

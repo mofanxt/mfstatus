@@ -81,6 +81,18 @@ func openStore(path string, zone *time.Location, metricDays, probeDays int) (*st
 			return nil, err
 		}
 	case 1:
+		tx, e := db.Begin()
+		if e == nil {
+			defer tx.Rollback()
+			if _, e = tx.Exec(migrationV2); e == nil {
+				e = tx.Commit()
+			}
+		}
+		if e != nil {
+			db.Close()
+			return nil, e
+		}
+	case 2:
 	default:
 		db.Close()
 		return nil, fmt.Errorf("不能读取数据库版本 %d", version)
@@ -116,26 +128,6 @@ CREATE TABLE samples (
   PRIMARY KEY (node_id, at_ms)
 );
 CREATE INDEX samples_time ON samples(at_ms);
-CREATE TABLE daily_traffic (
-  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  day TEXT NOT NULL,
-  rx_bytes INTEGER NOT NULL,
-  tx_bytes INTEGER NOT NULL,
-  PRIMARY KEY (node_id, day)
-);
-CREATE TABLE traffic_offsets (
-  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  period_start TEXT NOT NULL,
-  bytes INTEGER NOT NULL,
-  PRIMARY KEY (node_id, period_start)
-);
-CREATE TABLE payments (
-  id INTEGER PRIMARY KEY,
-  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-  paid_date TEXT NOT NULL, due_date TEXT NOT NULL,
-  amount INTEGER NOT NULL, currency TEXT NOT NULL, note TEXT NOT NULL
-);
-CREATE INDEX payments_node_date ON payments(node_id, paid_date DESC, id DESC);
 CREATE TABLE targets (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL COLLATE NOCASE UNIQUE,
@@ -158,7 +150,18 @@ CREATE TABLE probes (
   PRIMARY KEY (target_id, node_id, revision, at_ms)
 );
 CREATE INDEX probes_time ON probes(at_ms);
-PRAGMA user_version=1;
+` + enrollmentSchema + `
+PRAGMA user_version=2;
+`
+const enrollmentSchema = `
+CREATE TABLE enrollments(node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, grant_hash BLOB NOT NULL UNIQUE, expires_ms INTEGER NOT NULL, claimed_hash BLOB);
+`
+const migrationV2 = enrollmentSchema + `
+DROP TABLE payments;
+DROP TABLE traffic_offsets;
+DROP TABLE daily_traffic;
+UPDATE nodes SET settings=json_remove(settings,'$.due_date','$.cost_minor','$.currency','$.billing_period','$.quota_bytes','$.reset_day','$.direction','$.traffic_warn'),config_version=config_version+1;
+PRAGMA user_version=2;
 `
 
 func identifier() string {

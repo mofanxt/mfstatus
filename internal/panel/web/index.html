@@ -10,28 +10,23 @@
   <title>mfstatus</title>
   <script type="module" src="/assets/app.js"></script>
 </head>
-<body>
-  <header id="topbar" class="topbar" hidden>
-    <div class="topbar-inner">
-      <a href="#overview" class="brand" aria-label="mfstatus 总览">
-        <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span>mfstatus</span>
-      </a>
-      <nav aria-label="主菜单">
-        <a href="#overview" data-page="overview">总览</a>
-        <a href="#nodes" data-page="nodes">节点</a>
-        <a href="#network" data-page="network">网络质量</a>
-        <a href="#billing" data-page="billing">流量与续费</a>
-      </nav>
-      <div class="account">
-        <button id="refresh" class="subtle" type="button" title="刷新面板">刷新</button>
-        <button id="logout" class="subtle" type="button">退出</button>
-      </div>
-    </div>
-  </header>
+<body class="admin signed-out">
+  <aside id="topbar" class="side" hidden>
+    <a class="wordmark" href="/admin#overview"><span class="logo">m</span>mfstatus</a>
+    <nav aria-label="后台导航">
+      <span class="side-label">监控管理</span>
+      <a data-page="overview" href="#overview"><i>◫</i>监控总览</a>
+      <a data-page="nodes" href="#nodes"><i>▤</i>服务器列表</a>
+      <span class="side-label">网络监控</span>
+      <a data-page="network" href="#network"><i>⌁</i>监控目标</a>
+    </nav>
+  </aside>
+  <header class="admin-bar"><div><span class="muted">监控管理</span> <span aria-hidden="true">›</span> <strong id="crumb">监控总览</strong></div>
+    <div class="actions"><a href="/" class="button subtle">⌂ 返回前台</a><button id="refresh" class="subtle">刷新</button><button id="logout" class="subtle">退出</button></div></header>
   <main id="main" class="shell">
     <p class="loading" role="status">连接 mfstatus…</p>
   </main>
+  <footer class="credits"><a href="https://db-ip.com" rel="noreferrer">IP Geolocation by DB-IP</a></footer>
   <dialog id="modal"></dialog>
   <div id="notice" role="status" aria-live="polite" hidden></div>
 </body>

@@ -17,5 +17,6 @@ services:
       - -password-file
       - /run/secrets/mfstatus-admin
     volumes:
+      - ./agents:/agents:ro
       - ./data:/data
       - ./secrets/admin-password:/run/secrets/mfstatus-admin:ro

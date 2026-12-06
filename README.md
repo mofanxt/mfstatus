@@ -1,65 +1,60 @@
 # mfstatus
 
-自托管的节点监控控制台。管控端使用 Go 和 SQLite，运行在 Docker 中。探针使用 Rust，在 Linux 节点主动上报。
+自托管的 Linux 节点和 TCP 网络质量监控。Go 管控端运行在 Docker 中，SQLite 保存资源采样和探测历史。Rust Agent 只发起出站请求，可与其他探针同时运行。
 
-## 功能
+## 控制台
 
-- 节点接入、分组、状态、资源详情和历史曲线。节点密钥独立，签发时显示一次。
-- CPU、内存、Swap、负载、磁盘使用和读写、接口流量、TCP 连接数及温度。
-- 主动 TCPing 按目标指定来源节点，查看延迟、抖动、失败率和历史趋势。
-- 流量配额、账期重置、用量校准、阈值提示、到期提醒和续费记录。
-- 节点可单独或批量调整上报间隔、任务轮询间隔及 CPU 上报方式。详情页显示已应用和待应用的配置版本。
+- `/` 是只读前台，可按国家、分组、CPU、内存或网速查看节点。节点详情有资源曲线，网络质量页面提供各来源到目标的延迟、抖动和失败率。
+- `/admin` 是管理后台，可添加节点、签发安装授权、修改采集策略和配置 TCPing。新节点默认私有，管理员登录后能在前台看到全部节点。未登录访客只能看到明确公开且启用的节点及其监控历史。
+- 资源包括 CPU、内存、Swap、平均负载、文件系统使用率、磁盘读写、实时收发速率、TCP 连接和传感器温度。服务不处理流量账单或续费。
 
-## CPU 上报口径
+## 部署
 
-默认用峰值模式。Agent 每秒读取 Linux 的整机 CPU 计数器，计算相邻读取之间的使用率。每次上报只携带当前上报窗口中最高的一个有效秒级样本。控制台切成平均值后，Agent 在上报窗口起点和终点取计数器差值。默认监控上报为 **30 秒**，策略轮询为 **60 秒**，TCPing 结果与监控共用上报请求。
-
-峰值样本按有效覆盖时长标注。计数器重置、调度跳过和缺少数据以缺测处理。历史曲线对峰值取分桶最大值，对平均值按有效覆盖时长加权。切换方式前后的采样分别保留。
-
-## Docker 管控端
-
-需要 Linux Docker 和 Docker Compose。示例通过宿主机回环地址和 SSH 隧道访问。镜像以 UID 10001 运行，SQLite 和管理员密码文件需对该 UID 可读写或可读。
+在项目根目录构建面板和供安装脚本下载的 Agent。
 
 ```sh
 docker build -t mfstatus:local .
+./scripts/build-agents.sh
 sudo install -d -m 0700 -o 10001 -g 10001 deploy/data
 sudo install -d -m 0700 deploy/secrets
 sudo sh -c 'umask 077; test ! -e deploy/secrets/admin-password && openssl rand -hex 24 >deploy/secrets/admin-password'
 sudo chown 10001:10001 deploy/secrets/admin-password
-docker compose -f deploy/compose.yaml up -d
-ssh -N -L 18088:127.0.0.1:18088 管控主机
+MFSTATUS_PROXY_NETWORK=my-proxy docker compose -f deploy/compose.https.yaml up -d
 ```
 
-访问 [本地控制台](http://127.0.0.1:18088)。首次登录使用上面生成的管理员密码。该示例适合 SSH 隧道下的管理和验收。跨主机 Agent 接入和浏览器管理可以通过已有的 HTTPS 反向代理。将 `MFSTATUS_PROXY_NETWORK` 设为代理所在的 Docker 网络，再执行 `docker compose -f deploy/compose.https.yaml up -d`（从回环模式切换时沿用同一 Compose 项目、数据目录及密码文件）。将 HTTPS 域名的请求转发到 `http://mfstatus:8080`，保留客户端请求的 `Host`，并让该域名使用有效证书。Agent 使用这个 HTTPS URL。上报和策略分别走 `/api/agent/report` 和 `/api/agent/policy`，反代需要透传 Agent 的认证请求头。
+在现有 HTTPS 反向代理上将域名转到 `http://mfstatus:8080`，保留 Host 和 Agent 的 Authorization、X-MF-Node 请求头。`deploy/compose.yaml` 提供 SSH 隧道下的回环 HTTP 测试。对外的一键安装需要有效 HTTPS 证书。
 
-数据保存在挂载的 `data/mfstatus.sqlite`，停机备份数据目录可以同时保存 SQLite 的 WAL 状态。保留天数可用 `-metric-days` 和 `-probe-days` 修改，默认 31 天和 14 天。流量日累计独立保留，删除历史曲线采样不会改变本期用量。账期缺省使用 Asia/Taipei，重置日超出当月天数时使用月末。流量增量按采样结束时刻计入账期。
+默认保留资源曲线 31 天、TCPing 历史 14 天，可通过 `-metric-days` 和 `-probe-days` 调整。升级前使用 SQLite 在线备份或停应用后备份整个数据目录。0.2 迁移会删除旧版本的配额、流量校准和付款表，保留节点、密钥及监控历史。
 
-## Rust Agent
+## 一键接入
 
-从仓库根目录构建 Linux amd64 或 arm64 二进制。macOS 可以使用支持目标平台的 Docker Buildx。
+在后台选择「服务器列表 → 添加节点」，创建后复制安装命令，在目标 Linux 机器上以 root 执行。也可在已有节点的「安装」按钮重新签发。安装授权有效 15 分钟，仅关联一个节点。重新签发会使之前的授权失效。Agent 在本机生成并保存独立密钥，同一设备可在授权有效期内重试。
+
+脚本从面板下载 amd64 或 arm64 程序，以 SHA-256 校验，然后建立 mfstatus 服务账户并启用 systemd、OpenRC 或 OpenWrt procd 服务。程序位于 `/usr/local/bin/mfstatus-agent`，配置位于 `/etc/mfstatus/agent.json`，权限为 0600。重复安装同一节点保留密钥和历史。安装命令含短期授权，不要发到公开渠道。
+
+## 采集与任务
+
+| 设置 | 行为 |
+| --- | --- |
+| 上报间隔 | 默认 30 秒。资源和已完成的 TCPing 结果在同一请求里上传。 |
+| CPU 模式与采集间隔 | 默认每秒在本机采样，上报本周期最高的采样值。平均模式按上报窗口首尾 CPU 计数器计算，采样频率不会增加上报次数。 |
+| 常规指标采集间隔 | 0 跟随上报周期；较短间隔会更新本地快照。上报最近一次快照，收发和磁盘速率取相邻常规采样的增量除以实际耗时。 |
+| 策略轮询 | 默认 60 秒，独立于上报。后台显示配置版本和实际应用版本。 |
+| 任务批量与并发 | 每次本地派发最多启动指定数量的到期探测，并受单节点并发上限约束。积压任务按到期时间继续派发。 |
+| TCPing | 按目标选来源、域名或 IP、端口、地址族、轮次周期、尝试次数、尝试间隔及超时。自动地址族优先 IPv4。失败率按 TCP 连接尝试统计。 |
+| 网速接口 | 可指定接口列表。留空时根据活动默认路由选择网卡。 |
+
+峰值和平均值分开存储。长时间范围对峰值取最大值，对平均值按有效覆盖时长加权。调度延迟或计数器回退会降低有效采样覆盖。Agent 短时断连可补传最近 24 次资源采样和 128 次 TCPing。
+
+## 国家与地区
+
+可选用 [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) MMDB，在管控机离线解析 Agent 上报来源。将解压后的文件放入 `deploy/geo/country.mmdb` 并设 `MFSTATUS_COUNTRY_DB=/geo/country.mmdb`。如果面板在代理后，仅把实际可信代理的地址段加入 `MFSTATUS_TRUSTED_PROXIES`，多个 CIDR 用逗号分隔，面板从 X-Forwarded-For 的右侧逐层核验。未配置数据库或无法定位时，Agent 可通过 Cloudflare HTTPS trace 获取出口国家，仅上传两位国家代码。地理库和 trace 都基于网络出口，经代理或跨地区转发时可在后台手动指定国家。地图使用 [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) 公共领域地理数据，IP 定位数据遵循 [DB-IP 的许可](https://db-ip.com/db/download/ip-to-country-lite)。
+
+## 本地测试
 
 ```sh
-docker buildx build --platform linux/amd64 --output type=local,dest=bin/linux-amd64 agent
-docker buildx build --platform linux/arm64 --output type=local,dest=bin/linux-arm64 agent
+go test -race ./...
+go vet ./...
+(cd agent && cargo test --locked)
+MFSTATUS_ADMIN_PASSWORD='local-demo-only-password' go run ./cmd/mfstatus -dev-http -demo -db data/demo.sqlite
 ```
-
-在控制台添加节点，使用界面给出的命令初始化。命令通过标准输入接收节点密钥，配置保存为 0600。
-
-```sh
-mfstatus-agent init -server https://monitor.example.net -node 节点ID
-mfstatus-agent -config /etc/mfstatus/agent.json
-```
-
-部署时根据节点架构安装到 `/usr/local/bin/mfstatus-agent`。仓库提供 systemd、OpenRC、OpenWrt/procd 启动模板。systemd 和 OpenRC 模板使用 `mfstatus` 系统用户，需要让该用户拥有配置文件和父目录。procd 模板使用路由器的默认服务账户。普通采集读取 `/proc`、`/sys` 和本地文件系统用量。节点可在面板指定计量接口，自动模式优先选默认路由接口。
-
-Agent 短时断连后会在下一次成功上报时补发，内存队列最多保留 24 次资源采样及 128 次 TCPing 结果。面板以节点和采样时间为键去重。网络质量的失败率按 TCP 连接尝试统计，抖动是相邻成功连接用时差的平均值。
-
-## 本地开发
-
-```sh
-go test ./...
-MFSTATUS_ADMIN_PASSWORD='仅用于本地演示的足够长密码' go run ./cmd/mfstatus -dev-http -demo -db data/demo.sqlite
-cd agent && cargo test --locked
-```
-
-演示数据仅用于回环地址的测试进程。实际接入从控制台新建节点开始。
