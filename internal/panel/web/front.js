@@ -139,12 +139,12 @@ function chartBox(def,tag,caption=""){
  const panel=h("section",{class:"panel metric-panel","data-metric":tag},h("div",{class:"panel-header"},h("h2",{},icon(ic),title),caption?h("small",{class:"metric-current"},caption):null),chart);
  return {panel,chart,def,tag};
 }
-function drawBox(box,ds){
+function drawBox(box,ds,source){
  if(!box.chart.isConnected)return;
  const [title,,keys,format,max]=box.def;
  const picks=box.tag==="cpu"?keys.filter(([key])=>ds.points.some(p=>Number.isFinite(p[key]))):keys;
  const empty=box.tag==="temp"?"所选时段没有温度读数":box.tag==="storage"?"所选时段没有硬盘使用率采样":"所选时段暂无采样";
- plot(box.chart,ds,picks.map(([key,label,color])=>({key,label,color,fill:true})),{format,max,timezone:data.timezone,label:title,empty});
+ plot(box.chart,ds,picks.map(([key,label,color])=>({key,label,color,fill:true})),{format,max,timezone:data.timezone,label:title,empty,source});
 }
 function failBoxes(boxes,err){if(err.name==="AbortError")return;for(const b of boxes)if(b.chart.isConnected)b.chart.replaceChildren(blank(err.message))}
 function summaryStat(ic,title,value,hint,cl=""){return h("div",{class:"quick-stat "+cl},h("span",{},icon(ic),title),h("strong",{},value),hint?h("small",{},hint):null)}
@@ -184,7 +184,7 @@ function detail(n,tab,signal){
  const labels={cpu:pct(cpu(s)),mem:pct(s?.mem),storage:pct(n.disk),net:rate(s?.rx_bps)+" ↓ / "+rate(s?.tx_bps)+" ↑",io:diskRate(s?.disk_read_bps)+" 读 / "+diskRate(s?.disk_write_bps)+" 写",load:num(s?.load1,2),tcp:num(s?.tcp,0),temp:s?.temp_c==null?"未上报传感器温度":num(s.temp_c)+" °C"};
  const boxes=Object.entries(resourceSeries).map(([k,def])=>chartBox(def,k,labels[k]));
  main.replaceChildren(header,...(offline?[h("p",{class:"offline-note"},"节点当前离线，下面保留最后一次上报及历史。")]:[]),info,toolbar,h("div",{class:"resource-grid"},boxes.map(b=>b.panel)),...(data.logged_in?[hardwareDetails(n,signal)]:[]));
- history(nodeHistory(n.id,range),signal).then(ds=>boxes.forEach(b=>drawBox(b,ds))).catch(err=>failBoxes(boxes,err));
+ history(nodeHistory(n.id,range),signal).then(ds=>boxes.forEach(b=>drawBox(b,ds,n.id))).catch(err=>failBoxes(boxes,err));
 }
 function targetRows(n,ts,chosen){
  return table(["探测线路","分组","状态","平均延迟","丢包率","最近探测"],ts.map(t=>{
@@ -229,7 +229,7 @@ function network(fixed,signal){
  h("div",{class:"network-summary"},h("span",{},icon("pulse"),t.name,operatorBadge(t)),h("span",{},icon("clock"),round.latency==null?"暂无延迟":num(round.latency,1)+" ms"),h("span",{},icon("loss"),round.sent?pct(round.loss)+" 丢包":"待采样"),h("span",{},t.interval_seconds+" 秒一轮")));
  const charts=Object.entries(networkSeries).map(([k,v])=>chartBox(v,k));
  body.append(h("div",{class:"resource-grid"},charts.map(b=>b.panel)),h("section",{class:"panel"},h("div",{class:"panel-header"},h("h2",{},icon("list"),"监测线路")),targetRows(n,choices,t.id)));
- history(probeHistory(t.id,n.id,netRange),signal).then(ds=>charts.forEach(b=>drawBox(b,ds))).catch(err=>failBoxes(charts,err));
+ history(probeHistory(t.id,n.id,netRange),signal).then(ds=>charts.forEach(b=>drawBox(b,ds,t.id+"/"+n.id))).catch(err=>failBoxes(charts,err));
 }
 async function compareLines(nodes,t,lat,loss,signal){
  const palette=["blue","teal","violet","amber","red","cyan","lime","pink","orange","slate"],inputs=[];let next=0;
@@ -242,7 +242,7 @@ async function compareLines(nodes,t,lat,loss,signal){
   inputs.forEach((ds,i)=>{const key="n"+i,by=new Map();for(const p of ds.points){const at=Math.max(from,Math.floor(p.at_ms/step)*step);if(!by.has(at))by.set(at,[]);by.get(at).push(p)}
    for(const [at,rows] of by){if(!points.has(at))points.set(at,{at_ms:at});const q=combineProbes(rows),point=points.get(at);point[key]=q.latency;point[key+"loss"]=q.loss}});
   const ds={from_ms:from,to_ms:to,step_ms:step,points:[...points.values()].sort((a,b)=>a.at_ms-b.at_ms)};
-  for(const [box,suffix] of [[lat,""],[loss,"loss"]]){box.def[2]=nodes.map((n,i)=>["n"+i+suffix,n.name,palette[i%palette.length]]);drawBox(box,ds)}
+  for(const [box,suffix] of [[lat,""],[loss,"loss"]]){box.def[2]=nodes.map((n,i)=>["n"+i+suffix,n.name,palette[i%palette.length]]);drawBox(box,ds,t.id+"/"+nodes.map(n=>n.id).join(","))}
  }catch(err){failBoxes([lat,loss],err)}
 }
 function render(){

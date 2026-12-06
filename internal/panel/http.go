@@ -132,7 +132,7 @@ func (s *Server) routes() http.Handler {
 	m.HandleFunc("GET /assets/{file}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")
 		switch name {
-		case "app.js", "front.js", "monitor.js", "front.css", "theme.js", "land.json", "country.js", "charts.js", "forms.js", "style.css", "favicon.png":
+		case "app.js", "front.js", "monitor.js", "front.css", "theme.js", "land.json", "country.js", "charts.js", "chart-readout.js", "forms.js", "style.css", "favicon.png":
 			http.ServeFileFS(w, r, static, name)
 		default:
 			http.NotFound(w, r)

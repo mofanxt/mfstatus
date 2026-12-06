@@ -52,6 +52,18 @@ try{
   const chosen=status.nodes.find(n=>n.name===process.env.MFSTATUS_VERIFY_NODE)||status.nodes[0];
   await snap("01-home");
   await first.locator("summary").click();await first.getByText("监控详情",{exact:true}).waitFor();await first.locator("summary").click();
+  const monitored=status.nodes.find(n=>status.targets.some(t=>t.node_ids.includes(n.id)));
+  if(monitored){
+    const t=status.targets.find(t=>t.node_ids.includes(monitored.id)),card=page.locator('.monitor-card[data-node="'+monitored.id+'"]');
+    await card.locator("summary").click();await card.getByLabel("卡片探测目标").selectOption(t.id);
+    const probe=status.probes.find(p=>p.node_id===monitored.id&&p.target_id===t.id&&status.now_ms-p.at_ms<1000*Math.max(180,t.interval_seconds*3));
+    assert.equal(await card.locator('[data-field="latency"] .reading-label small').textContent(),t.name);
+    assert.equal(await card.locator('[data-field="latency"] strong').textContent(),probe?.ok?number(probe.mean_ms,0)+" ms":"暂无");
+    assert.equal(await card.locator('[data-field="loss"] strong').textContent(),probe?.sent?pct(100*(probe.sent-probe.ok)/probe.sent):"暂无");
+    const caps=await card.locator(".quality-strip span").evaluateAll(els=>els.map(e=>e.title));
+    assert.equal(caps.length,48);assert(caps.every(s=>/^\d{2}:\d{2} · .+/.test(s)),"每小时色条应有时间和读数或缺测说明");
+    await card.locator("summary").click();await card.getByLabel("卡片探测目标").selectOption("");
+  }
   await press("列表视图");assert.equal(await page.locator(".node-list tbody tr").count(),nodeCount);await press("卡片视图");
   await press("三网");assert.equal(await first.locator(".carrier-cell").count(),3);await press("综合");
   await press("名称");await press("切换排序方向");await page.getByRole("switch").check();await page.getByRole("switch").uncheck();
@@ -100,7 +112,7 @@ try{
   await go("/#node/"+chosen.id);await ready();assert.equal(await page.locator("html").getAttribute("data-theme"),"light");await page.getByLabel("界面主题").selectOption("dark");await ready();
   await page.setViewportSize({width:390,height:844});
   for(const [url,selector] of [["/","#main .monitor-card"],["/#node/"+chosen.id,".metric-panel canvas"],["/#network",status.targets.length?".network-content canvas":".blank-state"],["/admin#nodes","#node-rows table"],["/admin#network",targets.length?".target-filter":"#main .panel"],["/admin#sources","tbody tr"]]){
-    await go(url);await page.waitForSelector(selector);assert(await noOverflow(),"手机页面横向溢出 "+url);if(url.startsWith("/#node"))await snap("05-mobile-detail");
+    await go(url);await page.waitForSelector(selector);assert(!/\[object (?:HTML|SVG|Object)|\b(?:NaN|undefined)\b/.test(await page.locator("main").innerText()));assert(await noOverflow(),"手机页面横向溢出 "+url);if(url.startsWith("/#node"))await snap("05-mobile-detail");
   }
   await go("/#home");await page.waitForSelector(".monitor-card");await page.locator("#front-logout").click();await page.waitForFunction(()=>document.querySelector("#front-logout").hidden);assert.equal((await read("/api/status")).logged_in,false);
   assert.deepEqual(errors,[]);

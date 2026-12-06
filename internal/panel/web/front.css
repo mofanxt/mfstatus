@@ -97,3 +97,13 @@ body{background:var(--background);color:var(--text)}
 .target-panel .target-filter{padding:10px 0;border:0}.target-panel .target-filter input{background:transparent;border-color:transparent}.target-panel table th,.target-panel table td{font-size:12px;padding:9px 10px}.operator-cell,.address-cell,.table-pages,.table-pages .actions{display:flex;align-items:center;gap:5px}.operator-cell small{font-size:10px;color:var(--muted);padding:0 4px;background:var(--raised);border-radius:4px}.address-cell>.mono{display:block;max-width:clamp(110px,15vw,260px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.copy-address{background:transparent;border:0;padding:2px;min-height:18px;color:var(--muted)}.copy-address .ui-icon{width:12px;height:12px}
 .table-pages{color:var(--muted);font-size:12px;justify-content:space-between;padding:12px 0 4px}.table-pages .actions strong{padding:4px 10px;border-radius:6px;background:var(--raised);color:var(--text)}.table-pages button{min-height:26px}.table-pages .ui-icon{width:12px;height:12px}
 @media(max-width:760px){.admin .target-panel{padding:3px 9px 5px}.target-panel .target-filter input{flex-basis:100%}.target-filter select{min-width:67px}.admin-network-tabs{margin-bottom:12px}.target-panel .panel-header{flex-wrap:wrap}}
+
+/* 提示框与时间游标独立绘制，移动指针不会重新绘制曲线。 */
+.chart canvas[tabindex="0"]{cursor:crosshair}.chart canvas:focus-visible{outline:2px solid var(--blue-strong);outline-offset:1px}
+.chart-cursor{position:absolute;z-index:1;border-left:1px dashed var(--blue-strong);pointer-events:none}
+.chart-tip{z-index:2;box-sizing:border-box;width:max-content;min-width:min(135px,100% - 8px);max-width:calc(100% - 8px);font-size:12px;line-height:1.45;background:var(--menu);border-color:var(--line);color:var(--text);box-shadow:var(--shadow)}
+.chart-tip time{display:block;font:550 11px/1.45 var(--mono);color:var(--muted);margin-bottom:4px}
+.chart-tip dl{display:grid;gap:2px 14px;margin:0}.chart-tip.tip-columns dl{grid-template-columns:repeat(2,minmax(0,1fr))}
+.chart-tip-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}.chart-tip dt{display:flex;align-items:baseline;gap:5px;overflow-wrap:anywhere;min-width:0}.chart-tip dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:620}
+.chart-tip .swatch{width:8px;height:3px;flex:none;align-self:center}.chart-tip .chart-tip-note{margin:2px 0 0;color:var(--muted)}
+.chart-tip-dock{margin:4px 10px 8px}.chart-tip-dock .chart-tip{position:static;width:100%;max-width:100%;pointer-events:auto}

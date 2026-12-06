@@ -1,39 +1,48 @@
 import {h} from "./forms.js";
+import {chartReadout} from "./chart-readout.js";
 
 const accents = {blue:"#438bfa",teal:"#36cf99",violet:"#ac8bea",amber:"#edb164",red:"#ee7272",cyan:"#51b8da",lime:"#9dbd5d",pink:"#e18bbe",orange:"#e99c66",slate:"#90a0b8"};
 const lightAccents = {blue:"#2764c3",teal:"#098060",violet:"#7953b0",amber:"#966019",red:"#b53a4e",cyan:"#187d99",lime:"#5c781b",pink:"#a74282",orange:"#a45725",slate:"#506780"};
-const monitors = new Set();
+const monitors = new Map();
 
 export function clearCharts() {
-  for (const monitor of monitors) monitor.disconnect();
+  for (const dispose of monitors.values()) dispose();
   monitors.clear();
 }
 
 export function plot(root, data, series, options = {}) {
-  const canvas = h("canvas", {role: "img", "aria-label": options.label || "监控历史曲线"});
-  const tip = h("div", {class: "chart-tip", hidden: true});
+  monitors.get(root)?.();
+  const label = options.label || root.closest("section")?.querySelector("h2")?.textContent || "监控历史曲线";
+  const canvas = h("canvas", {role: "img", "aria-label": label});
   const colors = document.documentElement.dataset.theme === "light" ? lightAccents : accents;
   const style = getComputedStyle(root);
   const axis = style.getPropertyValue("--chart-axis").trim() || "#969696";
   const grid = style.getPropertyValue("--chart-grid").trim() || "#292929";
   if (root.previousElementSibling?.classList.contains("chart-legend")) root.previousElementSibling.remove();
-  root.replaceChildren(canvas, tip);
+  root.replaceChildren(canvas);
   const ctx = canvas.getContext("2d");
   const points = data.points || [];
-  const numbers = points.flatMap(p => series.map(item => p[item.key]).filter(Number.isFinite));
-  root.dataset.samples = String(points.filter(p => series.some(item => Number.isFinite(p[item.key]))).length);
+  let samples=0,minimum=0,maximum=1;
+  for(const point of points){
+    let valid=false;
+    for(const {key} of series)if(Number.isFinite(point[key])){minimum=Math.min(minimum,point[key]);maximum=Math.max(maximum,point[key]);valid=true}
+    if(valid)samples++;
+  }
+  root.dataset.samples = String(samples);
   canvas.dataset.series = series.map(s => s.key).join(",");
-  if (!numbers.length) root.append(h("p", {class:"chart-empty",role:"status"}, options.empty || "所选时段暂无采样"));
+  if (!samples) {
+    const allFailed=series.some(s=>s.key==="mean_ms")&&points.length>0&&points.every(p=>p.sent>0&&p.ok===0);
+    root.append(h("p",{class:"chart-empty",role:"status"},allFailed?"所选时段 TCP 连接均失败，没有延迟读数":options.empty||"所选时段暂无采样"));
+  }
   const value = options.format || (n => String(Math.round(n * 10) / 10));
   const times = new Intl.DateTimeFormat("zh-CN", {timeZone: options.timezone,
     ...(data.to_ms - data.from_ms > 28 * 3600000 ? {month: "numeric", day: "numeric"} : {hour: "2-digit", minute: "2-digit"})});
-  const tipTime = new Intl.DateTimeFormat("zh-CN", {timeZone: options.timezone, month: "numeric", day: "numeric",
-    hour: "2-digit", minute: "2-digit", second: "2-digit"});
+
   const legend = h("ul", {class: "chart-legend"}, series.map(item =>
     h("li", {}, h("span", {class: "swatch " + item.color, "aria-hidden": true}), item.label)));
   series.forEach((item,i) => {legend.children[i].firstChild.style.backgroundColor = colors[item.color]});
   root.before(legend);
-  let cursor = null;
+  const readout = samples ? chartReadout(root,canvas,data,series,colors,value,options) : null;
   function draw() {
     if (!root.isConnected) return;
     const width = root.clientWidth;
@@ -43,15 +52,15 @@ export function plot(root, data, series, options = {}) {
     canvas.width = width * scale;
     canvas.height = height * scale;
     ctx.scale(scale, scale);
-    if (!numbers.length) {tip.hidden = true; return}
+    if (!samples) return;
     let left = width < 420 ? 45 : 51;
     const right = width - 20;
     const top = 11;
     const bottom = height - 27;
     const range = Math.max(1000, data.to_ms - data.from_ms);
     const x = t => left + ((t - data.from_ms) / range) * (right - left);
-    let upper = options.max ?? Math.max(1, ...numbers);
-    const lower = options.min ?? Math.min(0, ...numbers);
+    let upper = options.max ?? maximum;
+    const lower = options.min ?? minimum;
     if (!options.max) {
       const magnitude = 10 ** Math.floor(Math.log10(upper));
       upper = Math.ceil(upper / magnitude * 2) / 2 * magnitude;
@@ -124,32 +133,12 @@ export function plot(root, data, series, options = {}) {
         ctx.stroke();
       }
     }
-    if (cursor !== null && cursor >= left && cursor <= right) {
-      const at = data.from_ms + range * (cursor - left) / (right - left);
-      const selected = points.reduce((chosen, p) =>
-        chosen === null || Math.abs(p.at_ms - at) < Math.abs(chosen.at_ms - at) ? p : chosen, null);
-      if (selected && Math.abs(selected.at_ms - at) <= Math.max(data.step_ms * 1.5, range / (right - left) * 7)) {
-        ctx.strokeStyle = "#9db5d5";
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.moveTo(x(selected.at_ms), top);
-        ctx.lineTo(x(selected.at_ms), bottom);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        tip.replaceChildren(h("p", {}, tipTime.format(selected.at_ms)),
-          series.map(item => h("p", {}, item.label + "  " + (Number.isFinite(selected[item.key]) ? value(selected[item.key]) : "—"))));
-        tip.style.left = Math.min(right - 130, Math.max(left, x(selected.at_ms) + 9)) + "px";
-        tip.style.top = "15px";
-        tip.hidden = false;
-      } else tip.hidden = true;
-    } else tip.hidden = true;
     ctx.restore();
+    readout?.resize({width,height,left,right,top,bottom});
   }
 
   const size = new ResizeObserver(draw);
-  monitors.add(size);
+  monitors.set(root,()=>{size.disconnect();readout?.dispose()});
   size.observe(root);
-  canvas.addEventListener("pointermove", event => { cursor = event.offsetX; draw(); });
-  canvas.addEventListener("pointerleave", () => { cursor = null; draw(); });
   draw();
 }

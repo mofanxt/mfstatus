@@ -196,7 +196,7 @@ async function loadTrend(root, node, hours, metric) {
   try {
     const dataset = await api(path("nodes", node.id, "history") + "?hours=" + hours);
     const [label,,keys,format,max] = resourceSeries[metric];
-    chart(root, dataset, metric==="cpu"?visibleCPU(dataset,node):keys.map(([key,label,color])=>({key,label,color,fill:true})), {max,format,label,empty:metric==="temp"?"所选时段没有温度读数":"所选时段暂无采样"});
+    chart(root, dataset, metric==="cpu"?visibleCPU(dataset,node):keys.map(([key,label,color])=>({key,label,color,fill:true})), {max,format,label,source:node.id,empty:metric==="temp"?"所选时段没有温度读数":"所选时段暂无采样"});
   } catch (err) {
     if (root.isConnected) root.replaceChildren(h("p", {class: "empty error"}, err.message));
   }
@@ -467,7 +467,7 @@ function detail(id) {
       h("section", {class: "panel"}, panelHeader("网络接口"), interfaces)));
   api(path("nodes", id, "history") + "?hours=" + state.hours).then(dataset => {
     for (const item of charts) chart(item.chart, dataset, item.series === cpuSeries ? visibleCPU(dataset, n) : item.series,
-      {...item.options, label: item.title});
+      {...item.options, label: item.title,source:id});
   }).catch(err => {
     for (const item of charts) if (item.chart.isConnected) item.chart.replaceChildren(h("p", {class: "empty error"}, err.message));
   });
@@ -571,8 +571,8 @@ async function network(id) {
     try {
       const dataset = await api(path("targets", chosen.id, "history") + "?node=" + encodeURIComponent(source.id) + "&hours=" + state.probeHours);
       chart(timing.chart, dataset, [{key: "mean_ms", label: "平均延迟", color: "blue", fill: true},
-        {key: "max_ms", label: "最高延迟", color: "violet"}, {key: "jitter_ms", label: "抖动", color: "teal"}], {format: n => fixed(n, " ms")});
-      chart(loss.chart, dataset, [{key: "loss", label: "连接失败率", color: "amber", fill: true}], {max: 100, format: percent});
+        {key: "max_ms", label: "最高延迟", color: "violet"}, {key: "jitter_ms", label: "抖动", color: "teal"}], {format: n => fixed(n, " ms"),label:"延迟与抖动",source:chosen.id+"/"+source.id});
+      chart(loss.chart, dataset, [{key: "loss", label: "连接失败率", color: "amber", fill: true}], {max: 100, format: percent,label:"连接失败率",source:chosen.id+"/"+source.id});
     } catch (err) {
       if (content.isConnected) {
         for (const item of [timing, loss]) item.chart.replaceChildren(h("p", {class: "empty error"}, err.message));

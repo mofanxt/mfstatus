@@ -7,6 +7,9 @@ const base=new URL(process.env.MFSTATUS_URL).origin;
 assert(["127.0.0.1","localhost","[::1]"].includes(new URL(base).hostname)&&base.startsWith("https://"),"写操作验收仅用于本机 HTTPS 演示库");
 const b=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH||undefined,args:["--no-proxy-server"]});
 const ctx=await b.newContext({ignoreHTTPSErrors:true});const page=await ctx.newPage();page.setDefaultTimeout(9000);
+// 在一次性上下文内核对复制内容，不向系统剪贴板写入安装授权或密钥。
+await ctx.addInitScript(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>{window.testClipboard=value}}}));
+const copied=async value=>assert(await page.evaluate(expected=>window.testClipboard===expected,value),"复制内容和当前显示项不一致");
 const guest=await b.newContext({ignoreHTTPSErrors:true});
 const get=async url=>(await page.request.get(base+url)).json();
 const dialog=page.locator("dialog[open]");
@@ -26,6 +29,7 @@ try{
   await button("创建节点",dialog).click();await dialog.getByRole("heading",{name:"一键安装 Rust Agent"}).waitFor();
   const grant=await (await issued).json();nid=grant.id;
   const command=await dialog.locator("code").textContent();assert(command.includes(base+"/install.sh")&&command.includes(grant.grant)&&command.includes(nid));assert(grant.expires_ms>Date.now()+14*60000&&grant.expires_ms<Date.now()+16*60000);
+  await button("复制安装命令",dialog).click();await copied(command);
   const key=randomBytes(32).toString("base64url"),agentHeaders={"X-MF-Node":nid,"Authorization":"Bearer "+key};
   for(let i=0;i<2;i++)assert.equal((await page.request.post(base+"/api/agent/enroll",{headers:{"X-MF-Node":nid,"Authorization":"Bearer "+grant.grant},data:{token:key}})).status(),200);
   assert.equal((await page.request.get(base+"/install.sh")).status(),200);await button("关闭",dialog).click();
@@ -39,6 +43,7 @@ try{
   for(const [k,v] of Object.entries({cpu_mode:"average",report_seconds:45,poll_seconds:70,cpu_sample_seconds:3,system_sample_seconds:15,task_batch:6,probe_concurrency:4}))assert.equal(policy[k],v,k);
   await open("network");await button("＋ 添加探测目标").click();await dialog.getByLabel("目标名称").fill(target);await dialog.getByLabel("目标分组").fill("测试线路");await dialog.getByLabel("运营商").selectOption("移动");await dialog.getByLabel("默认排序（数字小的在前）").fill("32");await dialog.getByLabel("域名或 IP").fill("example.net");await dialog.getByLabel(node,{exact:true}).check();await dialog.getByLabel("每轮尝试次数").fill("3");
   await button("保存",dialog).click();await page.getByRole("heading",{name:"各来源最近一次探测"}).waitFor();const t=(await get("/api/targets")).find(t=>t.name===target);tid=t.id;assert.deepEqual(t.node_ids,[nid]);assert.equal(t.operator,"移动");
+  await open("network");await button("复制 "+target+" 的地址").click();await copied("example.net:"+t.port);
   const applied=await (await page.request.get(base+"/api/agent/policy",{headers:agentHeaders})).json();
   const at=Date.now()-1000,s={at_ms:at,cpu_avg:32,cpu_covered_ms:45000,mem:43.5,swap:0,rx_bps:1000,tx_bps:0,tcp:3,tcp_established:1,volumes:[{mount:"/",fs:"ext4",device:"example",used:40,available:50,total:100}]};
   const report=await page.request.post(base+"/api/agent/report",{headers:agentHeaders,data:{host:{system:"Linux",country_code:"TW"},applied_version:applied.version,samples:[s],probes:[{target_id:tid,revision:t.revision,at_ms:at,sent:3,ok:0}]}});
@@ -54,10 +59,10 @@ try{
   await open("network/"+tid);await button("编辑目标").click();await dialog.getByLabel(node,{exact:true}).uncheck();await button("保存",dialog).click();await dialog.waitFor({state:"hidden"});
   await open("sources");await page.getByRole("heading",{name:"来源节点"}).waitFor();assert.equal(await page.locator("tbody tr").count(),baseNodes.length+1);
   const accept=()=>page.once("dialog",d=>d.accept());await open("network/"+tid);await button("编辑目标").click();accept();await button("删除目标",dialog).click();await dialog.waitFor({state:"hidden"});assert(!(await get("/api/targets")).some(t=>t.id===tid));tid="";
-  await open("nodes/"+nid);accept();await button("轮换密钥").click();await dialog.getByRole("heading",{name:"Agent 接入"}).waitFor();assert.equal((await page.request.get(base+"/api/agent/policy",{headers:agentHeaders})).status(),401);await button("关闭",dialog).click();
+  await open("nodes/"+nid);accept();await button("轮换密钥").click();await dialog.getByRole("heading",{name:"Agent 接入"}).waitFor();assert.equal((await page.request.get(base+"/api/agent/policy",{headers:agentHeaders})).status(),401);for(const [i,name] of ["复制命令","复制密钥"].entries()){await button(name,dialog).click();await copied(await dialog.locator("code").nth(i).textContent())}await button("关闭",dialog).click();
   accept();await button("删除").click();await page.getByRole("heading",{name:"节点列表"}).waitFor();assert(!(await get("/api/overview")).nodes.some(n=>n.id===nid));nid="";
   await open("groups");accept();await button("删除",page.locator("tr").filter({hasText:renamed})).click();await page.getByText(renamed,{exact:true}).waitFor({state:"hidden"});gid="";
-  console.log("演示库通过分组增改删、节点接入授权与重复领取、公开范围变更、批量采集策略下发、平均值上报、TCPing 分配和失败显示、运营商更新及密钥轮换。");
+  console.log("演示库通过分组增改删、节点接入授权与重复领取、公开范围变更、批量采集策略下发、平均值上报、TCPing 分配和失败显示、复制安装命令与目标地址、运营商更新及密钥轮换。");
 }finally{
   for(const [path,id] of [["targets",tid],["nodes",nid],["groups",gid]])if(id)await page.request.delete(base+"/api/"+path+"/"+id).catch(()=>{});
   await b.close();
