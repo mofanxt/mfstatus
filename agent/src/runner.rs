@@ -233,6 +233,8 @@ async fn report(
     country: watch::Receiver<Option<String>>,
 ) {
     let mut host = system::host();
+    let mut prefix = system::location_network();
+    let mut geo_due = Instant::now() + Duration::from_secs(900);
     let mut samples = Vec::new();
     let mut probes = Vec::new();
     while let Some(w) = windows.recv().await {
@@ -242,7 +244,12 @@ async fn report(
         while let Ok(probe) = results.try_recv() {
             retain(&mut probes, probe, 128);
         }
+        if Instant::now() >= geo_due {
+            prefix = system::location_network();
+            geo_due = Instant::now() + Duration::from_secs(900);
+        }
         let payload = Report {
+            location_network: prefix.as_deref(),
             host: &host,
             applied_version: version,
             samples: &samples,

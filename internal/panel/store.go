@@ -29,6 +29,7 @@ func invalid(message string) error {
 }
 
 type store struct {
+	countries  *countryDB
 	db         *sql.DB
 	zone       *time.Location
 	metricDays int

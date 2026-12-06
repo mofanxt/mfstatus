@@ -80,6 +80,7 @@ func New(options Options) (*Server, error) {
 		store.db.Close()
 		return nil, err
 	}
+	store.countries = countries
 	s := &Server{countries: countries,
 		agentDir: options.AgentDir, store: store, password: hashSecret(options.Password), secure: !options.AllowInsecureCookie,
 		sessions: make(map[string]time.Time), attempts: make(map[string]loginAttempts),

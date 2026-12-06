@@ -379,6 +379,7 @@ function nodeForm(n) {
       field("网速接口（逗号分隔）", "interfaces", {value: n?.interfaces?.join(", ") || "", placeholder: "自动选择默认路由接口"})),
     fieldset("采集与任务", ...advanced(n)),
     fieldset("国家与可见范围",field("国家或地区代码", "country", {value:n?.country_override, maxlength:2,placeholder:"自动识别，可手动填写 CN、HK 等"}),
+      field("定位 IP（经中转或 NAT 时可选）","location_ip",{value:n?.location_ip,placeholder:"留空自动定位"}),
       toggle("在未登录的前台公开此节点", "public", n?.public ?? false)),
   ];
   showDialog(n ? "编辑节点" : "添加节点", content, async form => {
@@ -386,7 +387,7 @@ function nodeForm(n) {
       name: form.get("name"), group_id: integer(form.get("group_id")), note: form.get("note"),
       enabled: form.has("enabled"), report_seconds: integer(form.get("report_seconds")), poll_seconds: integer(form.get("poll_seconds")),
       cpu_mode: form.get("cpu_mode"), interfaces: form.get("interfaces").split(/[,，]/).map(value => value.trim()).filter(Boolean),
-      ...advancedValues(form),sort_order:n?.sort_order??0, country_override:form.get("country").trim().toUpperCase(),public:form.has("public"),
+      ...advancedValues(form),sort_order:n?.sort_order??0, location_ip:form.get("location_ip").trim(),country_override:form.get("country").trim().toUpperCase(),public:form.has("public"),
     };
     const out = await api(n ? path("nodes", n.id) : path("nodes"), n ? "PUT" : "POST", p);
     await refresh();

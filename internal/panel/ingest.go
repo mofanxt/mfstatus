@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/netip"
 	"time"
 
 	"github.com/mofanxt/mfstatus/internal/model"
@@ -152,7 +153,7 @@ func (s *store) report(ctx context.Context, id, token string, r model.Report, no
 		return err
 	}
 	defer tx.Rollback()
-	_, version, newest, err := authorizeAgent(ctx, tx, id, token)
+	cfg, version, newest, err := authorizeAgent(ctx, tx, id, token)
 	if err != nil {
 		return err
 	}
@@ -194,6 +195,19 @@ func (s *store) report(ctx context.Context, id, token string, r model.Report, no
 		return err
 	}
 	if latest != nil {
+		if s.countries != nil {
+			if ip, e := netip.ParseAddr(cfg.LocationIP); e == nil {
+				if code := s.countries.lookup(ip); code != "" {
+					r.Host.CountryCode = code
+					r.Host.CountrySource = "configured_ip"
+				}
+			} else if network, e := netip.ParsePrefix(r.LocationNetwork); e == nil && network.Addr().Is6() && network.Bits() == 64 && network.Masked() == network {
+				if code := s.countries.lookup(network.Addr()); code != "" {
+					r.Host.CountryCode = code
+					r.Host.CountrySource = "local_ipv6"
+				}
+			}
+		}
 		if r.Host.CountryCode == "" {
 			if err := tx.QueryRowContext(ctx, "SELECT coalesce(json_extract(host,'$.country_code'),''),coalesce(json_extract(host,'$.country_source'),'') FROM nodes WHERE id=?", id).Scan(&r.Host.CountryCode, &r.Host.CountrySource); err != nil {
 				return err

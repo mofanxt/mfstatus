@@ -15,6 +15,7 @@ type Group struct {
 }
 
 type NodeSettings struct {
+	LocationIP          string   `json:"location_ip"`
 	Public              bool     `json:"public"`
 	CountryOverride     string   `json:"country_override"`
 	Name                string   `json:"name"`
@@ -97,10 +98,11 @@ type Sample struct {
 }
 
 type Report struct {
-	Host           HostInfo `json:"host"`
-	AppliedVersion int64    `json:"applied_version"`
-	Samples        []Sample `json:"samples"`
-	Probes         []Probe  `json:"probes"`
+	LocationNetwork string   `json:"location_network,omitempty"`
+	Host            HostInfo `json:"host"`
+	AppliedVersion  int64    `json:"applied_version"`
+	Samples         []Sample `json:"samples"`
+	Probes          []Probe  `json:"probes"`
 }
 
 type Target struct {

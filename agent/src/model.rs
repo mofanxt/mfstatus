@@ -133,6 +133,8 @@ pub struct Probe {
 
 #[derive(Serialize)]
 pub struct Report<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location_network: Option<&'a str>,
     pub host: &'a Host,
     pub applied_version: i64,
     pub samples: &'a [Sample],

@@ -5,7 +5,7 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::mem::MaybeUninit;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 pub fn host() -> Host {
@@ -56,6 +56,10 @@ impl Collector {
         let mut selected = configured
             .filter(|items| !items.is_empty())
             .map_or_else(|| default_network(&net), |v| v.to_vec());
+        selected.retain(|name| net.contains_key(name));
+        if selected.is_empty() {
+            selected = default_network(&net);
+        }
         selected.sort_unstable();
         let (memory, swap, total) = memory();
         let (load1, load5, load15, uptime) = uptime_and_load();
@@ -281,10 +285,7 @@ fn disks() -> BTreeMap<String, Counters> {
         {
             return;
         }
-        let slaves = Path::new("/sys/block").join(f[2]).join("slaves");
-        if !fs::read_dir(slaves).is_ok_and(|mut entries| entries.next().is_none()) {
-            return;
-        }
+        // 对齐设备列表的汇总口径，物理盘和分区分别保留，排除虚拟内存盘。
         if let (Ok(read), Ok(write)) = (f[5].parse::<u64>(), f[9].parse::<u64>()) {
             out.insert(
                 f[2].to_owned(),
@@ -380,4 +381,41 @@ fn temperature() -> Option<f64> {
         .filter(|v| (-40000..=150000).contains(v))
         .max()
         .map(|v| f64::from(v) / 1000.0)
+}
+
+pub fn location_network() -> Option<String> {
+    // 只提供本机已分配的全球单播前缀，不上传设备地址的后 64 位。
+    let routes = default_network(&network());
+    let mut candidates = Vec::new();
+    lines("/proc/net/if_inet6", |line| {
+        let v: Vec<_> = line.split_ascii_whitespace().collect();
+        if v.len() != 6 || v[3] != "00" || v[0].len() != 32 || !v[0].is_ascii() {
+            return;
+        }
+        let Ok(x) = u128::from_str_radix(v[0], 16) else {
+            return;
+        };
+        let high = (x >> 64) as u64;
+        if high >> 61 != 1 || high >> 32 == 0x20010db8 {
+            return;
+        }
+        let name = v[5];
+        if name.starts_with("wg") || name.contains("tun") || name.starts_with("veth") {
+            return;
+        }
+        let priority = if routes.iter().any(|n| n == name) {
+            0
+        } else if name.starts_with("ppp") || name.starts_with("eth") || name.starts_with("en") {
+            1
+        } else if name == "br-lan" {
+            2
+        } else {
+            return;
+        };
+        candidates.push((priority, high));
+    });
+    candidates.sort_unstable();
+    candidates
+        .first()
+        .map(|(_, hi)| format!("{}/64", std::net::Ipv6Addr::from(u128::from(*hi) << 64)))
 }

@@ -42,13 +42,13 @@ MFSTATUS_PROXY_NETWORK=my-proxy docker compose -f deploy/compose.https.yaml up -
 | 策略轮询 | 默认 60 秒，独立于上报。后台显示配置版本和实际应用版本。 |
 | 任务批量与并发 | 每次本地派发最多启动指定数量的到期探测，并受单节点并发上限约束。积压任务按到期时间继续派发。 |
 | TCPing | 按目标选来源、域名或 IP、端口、地址族、轮次周期、尝试次数、尝试间隔及超时。自动地址族优先 IPv4。失败率按 TCP 连接尝试统计。 |
-| 网速接口 | 可指定接口列表。留空时根据活动默认路由选择网卡。 |
+| 网速接口 | 可指定接口列表。留空或指定接口均不存在时，根据活动默认路由选择网卡。 |
 
-峰值和平均值分开存储。长时间范围对峰值取最大值，对平均值按有效覆盖时长加权。调度延迟或计数器回退会降低有效采样覆盖。Agent 短时断连可补传最近 24 次资源采样和 128 次 TCPing。
+峰值和平均值分开存储。长时间范围对峰值取最大值，对平均值按有效覆盖时长加权。磁盘使用率按去重后的数据文件系统汇总，排除启动分区及保留块。磁盘读写速率按设备列表合计，分区与父设备可能反映同一次 I/O。调度延迟或计数器回退会降低有效采样覆盖。Agent 短时断连可补传最近 24 次资源采样和 128 次 TCPing。
 
 ## 国家与地区
 
-可选用 [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) MMDB，在管控机离线解析 Agent 上报来源。将解压后的文件放入 `deploy/geo/country.mmdb` 并设 `MFSTATUS_COUNTRY_DB=/geo/country.mmdb`。如果面板在代理后，仅把实际可信代理的地址段加入 `MFSTATUS_TRUSTED_PROXIES`，多个 CIDR 用逗号分隔，面板从 X-Forwarded-For 的右侧逐层核验。未配置数据库或无法定位时，Agent 可通过 Cloudflare HTTPS trace 获取出口国家，仅上传两位国家代码。地理库和 trace 都基于网络出口，经代理或跨地区转发时可在后台手动指定国家。地图使用 [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) 公共领域地理数据，IP 定位数据遵循 [DB-IP 的许可](https://db-ip.com/db/download/ip-to-country-lite)。
+可选用 [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) MMDB，在管控机离线解析 Agent 上报来源。将解压后的文件放入 `deploy/geo/country.mmdb` 并设 `MFSTATUS_COUNTRY_DB=/geo/country.mmdb`。如果面板在代理后，仅把实际可信代理的地址段加入 `MFSTATUS_TRUSTED_PROXIES`，多个 CIDR 用逗号分隔，面板从 X-Forwarded-For 的右侧逐层核验。启用数据库后优先按后台指定的定位 IP 或 Agent 本机全球 IPv6 的 /64 前缀定位，其次查询上报来源。前缀仅用于当次查询，不写入采样或公开视图。经 NAT 或固定中转的云主机可填自己的公网定位 IP。未配置数据库或无法定位时，Agent 可通过 Cloudflare HTTPS trace 获取出口国家，仅上传两位国家代码。地理库和 trace 都基于网络出口，经代理或跨地区转发时可在后台手动指定国家。地图使用 [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) 公共领域地理数据，IP 定位数据遵循 [DB-IP 的许可](https://db-ip.com/db/download/ip-to-country-lite)。
 
 ## 本地测试
 

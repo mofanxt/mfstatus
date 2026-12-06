@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -21,6 +22,14 @@ func cleanName(value string) bool {
 }
 
 func normalizeNode(p *model.NodeSettings) error {
+	p.LocationIP = strings.TrimSpace(p.LocationIP)
+	if p.LocationIP != "" {
+		ip, e := netip.ParseAddr(p.LocationIP)
+		if e != nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" {
+			return invalid("定位 IP 须为公网地址")
+		}
+		p.LocationIP = ip.Unmap().String()
+	}
 	p.CountryOverride = strings.ToUpper(strings.TrimSpace(p.CountryOverride))
 	if p.CountryOverride != "" && !validCountry(p.CountryOverride) {
 		return invalid("国家或地区请填写两位代码")
