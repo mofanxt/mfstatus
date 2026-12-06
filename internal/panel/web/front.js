@@ -22,9 +22,10 @@ function nodeCard(n){
  const v=fresh(n),link=h("a",{href:"#node/"+n.id,class:"card-name"},flag(n.country)," ",n.name);
  const probes=data.probes.filter(p=>p.node_id===n.id && data.now_ms-p.at_ms<180000);
  const mean=probes.filter(p=>p.mean_ms!=null); const ok=probes.reduce((a,p)=>a+p.ok,0),sent=probes.reduce((a,p)=>a+p.sent,0);
+ const cpuLabel=v?.cpu_peak!=null?"CPU 峰值":v?.cpu_avg!=null?"CPU 平均":n.cpu_mode==="average"?"CPU 平均":"CPU 峰值";
  const disk=n.online?n.disk:null;const days=v?.uptime==null?null:Math.floor(v.uptime/86400);
  return h("article",{class:"node-card"},h("header",{},link,h("span",{class:"tag"},n.group||"未分组"),h("span",{class:"dot "+(n.online?"online":"offline"),title:n.online?"在线":"离线"})),
- h("div",{class:"card-values"},metricRow(n.cpu_mode==="average"?"CPU 平均":"CPU 峰值",pct(v?.cpu_peak??v?.cpu_avg),"blue",v?.cpu_peak??v?.cpu_avg),metricRow("内存",pct(v?.mem),"purple",v?.mem),
+ h("div",{class:"card-values"},metricRow(cpuLabel,pct(v?.cpu_peak??v?.cpu_avg),"blue",v?.cpu_peak??v?.cpu_avg),metricRow("内存",pct(v?.mem),"purple",v?.mem),
  metricRow("磁盘",pct(disk),"green",disk),metricRow("总内存",bytes(v?.mem_total),"blue"),
  metricRow("↓ 下载",rate(v?.rx_bps),"green"),metricRow("↑ 上传",rate(v?.tx_bps),"blue"),
  metricRow("磁盘读",diskRate(v?.disk_read_bps),"muted"),metricRow("磁盘写",diskRate(v?.disk_write_bps),"muted"),

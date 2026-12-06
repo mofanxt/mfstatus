@@ -349,7 +349,7 @@ const policyFields=[
   ["cpu_sample_seconds","CPU 峰值采集（秒）",1,1,3600],
   ["system_sample_seconds","常规指标采集（秒，0 跟随上报）",0,0,3600],
   ["task_batch","每批最多派发的探测任务",20,1,64],
-  ["probe_concurrency","最多同时探测的目标",4,1,32],
+  ["probe_concurrency","最多同时探测的目标",15,1,32],
 ];
 const advanced=(n,batch=false)=>policyFields.map(([key,label,def,min,max])=>field(label,key,{type:"number",min,max,value:batch?"":n?.[key]??def,required:!batch}));
 const advancedValues=form=>Object.fromEntries(policyFields.map(([key])=>[key,integer(form.get(key))]));

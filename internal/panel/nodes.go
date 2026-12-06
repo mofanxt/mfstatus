@@ -71,7 +71,7 @@ func normalizeNode(p *model.NodeSettings) error {
 		p.TaskBatch = 20
 	}
 	if p.ProbeConcurrency == 0 {
-		p.ProbeConcurrency = 4
+		p.ProbeConcurrency = 15
 	}
 	if p.CPUSampleSeconds < 1 || p.CPUSampleSeconds > p.ReportSeconds || p.SystemSampleSeconds < 0 || p.SystemSampleSeconds > p.ReportSeconds {
 		return invalid("采集间隔不能超过上报周期，常规指标填 0 表示跟随上报")

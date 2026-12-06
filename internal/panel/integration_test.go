@@ -175,6 +175,10 @@ func TestEnrollmentScopeRetryAndExpiry(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now()
 	n, _ := s.saveNode(ctx, "", model.NodeSettings{Name: "测试", Enabled: true})
+	policy, err := s.policy(ctx, n.ID, n.Token)
+	if err != nil || policy.ProbeConcurrency != 15 {
+		t.Fatalf("新节点默认探测并发 %d，读取错误 %v", policy.ProbeConcurrency, err)
+	}
 	other, _ := s.saveNode(ctx, "", model.NodeSettings{Name: "另一个", Enabled: true})
 	first, _ := s.issueGrant(ctx, n.ID, now)
 	second, _ := s.issueGrant(ctx, n.ID, now)
