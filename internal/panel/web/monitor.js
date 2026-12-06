@@ -2,7 +2,7 @@ import {h} from "./forms.js";
 
 // 所有符号采用相同的描边、尺寸和可访问名称，浏览器无需额外图标字体。
 const paths={
- home:"M3 10 12 3l9 7 M5 9v11h5v-6h4v6h5V9",pulse:"M2 12h5l3-8 4 16 3-8h5",screen:"M3 4h18v13H3z M8 21h8 M12 17v4",
+ copy:"M8 8h12v13H8z M16 5V3H3v14h2",home:"M3 10 12 3l9 7 M5 9v11h5v-6h4v6h5V9",pulse:"M2 12h5l3-8 4 16 3-8h5",screen:"M3 4h18v13H3z M8 21h8 M12 17v4",
  gear:"M5 7 9 4h6l4 3 2 5-2 5-4 3H9l-4-3-2-5z M12 9a3 3 0 1 0 .01 0",exit:"M9 3H4v18h5 M9 12h12 M17 8l4 4-4 4",
  server:"M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1",circle:"M12 3a9 9 0 1 0 .01 0 M8 12l3 3 5-6",
  off:"M12 3a9 9 0 1 0 .01 0 M9 9l6 6 M15 9l-6 6",gauge:"M3 17a9 9 0 1 1 18 0l-2 3H5z M12 14l5-5",

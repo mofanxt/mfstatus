@@ -88,7 +88,10 @@ try{
   await go("/admin#groups");await heading("节点分组");assert.equal(await page.locator("tbody tr").count(),overview.groups.length);
   await go("/admin#sources");await heading("来源节点");assert.equal(await page.locator("tbody tr").count(),nodeCount);
   await go("/admin#network");if(targets.length){
-    await heading("监控目标列表");assert.equal(await page.locator("tbody tr").count(),targets.length);await press("按成功率排序");await page.getByLabel("搜索目标").fill("no-matching-target");await page.getByText("没有符合筛选条件的目标").waitFor();await page.getByLabel("搜索目标").fill("");
+    await heading("监控目标列表");assert.equal(await page.locator("tbody tr").count(),Math.min(20,targets.length));
+    await page.getByRole("link",{name:"查看状态页"}).waitFor();
+    if(targets.length>5){await page.getByLabel("每页目标数").selectOption("5");assert.equal(await page.locator("tbody tr").count(),5);await press("下一页");assert(await page.locator("tbody tr").count()>0);await press("上一页");await page.getByLabel("每页目标数").selectOption("20")}
+    await press("按成功率排序");await page.getByLabel("搜索目标").fill("no-matching-target");await page.getByText("没有符合筛选条件的目标").waitFor();await page.getByLabel("搜索目标").fill("");
     if(await page.getByLabel("全部运营商").locator("option").count()>1){await page.getByLabel("全部运营商").selectOption({index:1});assert(await page.locator("tbody tr").count()>0);await page.getByLabel("全部运营商").selectOption("")}
     await snap("04-admin-targets");await page.locator("tbody tr").first().getByRole("link",{name:"查看"}).click();await heading("各来源最近一次探测");
     await press("编辑目标");for(const label of ["运营商","地址族","每轮尝试次数","轮内尝试间隔（毫秒）","单次超时（毫秒）"])await page.getByLabel(label,{exact:true}).waitFor();await press("取消");

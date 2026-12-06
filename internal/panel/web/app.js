@@ -8,7 +8,7 @@ const topbar = document.querySelector("#topbar");
 const modal = document.querySelector("#modal");
 const state = {
   nodes: [], groups: [], now_ms: 0, timezone: "Asia/Taipei", hours: 1, probeHours: 1,
-  group: "", search: "", selected: new Set(), focus: "", probeSource: "", targetSearch: "", targetRegion: "", targetState: "", targetOperator: "", targetSort: "", targetDir: 1, dashboardMetric: "cpu",
+  group: "", search: "", selected: new Set(), focus: "", probeSource: "", targetSearch: "", targetRegion: "", targetState: "", targetOperator: "", targetSort: "", targetDir: 1, targetPage: 1, targetPageSize: 20, dashboardMetric: "cpu",
 };
 const percent = n => Number.isFinite(n) ? n.toFixed(n === 0 || n === 100 ? 0 : 1) + "%" : "—";
 const fixed = (n, suffix = "") => Number.isFinite(n) ? n.toFixed(1).replace(/\.0$/, "") + suffix : "—";
@@ -95,6 +95,7 @@ function route() {
 }
 
 function applyNav(page) {
+  document.querySelector("#section-name").textContent=["network","sources"].includes(page)?"网络监控":"监控管理";
   document.querySelector("#crumb").textContent=({overview:"监控总览",nodes:"服务器列表",network:"监控目标",groups:"分组管理",sources:"探测节点"})[page]||"监控总览";
   for (const link of topbar.querySelectorAll("[data-page]")) {
     if (link.dataset.page === page) link.setAttribute("aria-current", "page");
@@ -478,7 +479,7 @@ function networkTabs(selected) {
 function opName(t){return t.operator||["电信","联通","移动"].find(op=>t.name.includes(op))||"其他"}
 async function sourcesPage(){
   const root=h("section",{class:"panel"},h("p",{class:"loading"},"读取探测分配…"));
-  main.replaceChildren(pageHeader("探测节点","各节点已分配的 TCPing 目标和最近探测结果"),networkTabs("sources"),root);
+  main.replaceChildren(networkTabs("sources"),root);
   try{
     const [targets,latest]=await Promise.all([api("/api/targets"),api("/api/probes/latest")]);if(!root.isConnected)return;
     root.replaceChildren(panelHeader("来源节点",h("span",{class:"note"},state.nodes.length+" 台")),table(["来源节点","分组","节点状态","启用目标 / 已分配","最近探测","操作"],state.nodes.map(n=>{
@@ -491,34 +492,43 @@ async function sourcesPage(){
 }
 async function network(id) {
   const content = h("div", {}, h("p", {class: "loading"}, "正在读取探测目标…"));
-  main.replaceChildren(pageHeader("网络质量", "各节点主动 TCPing 的延迟、抖动和失败率",
-    [btn("＋ 添加探测目标", () => targetForm(), "primary")]),networkTabs("network"), content);
+  main.replaceChildren(networkTabs("network"), content);
+  const actions=()=>h("div",{class:"actions"},h("a",{class:"button",href:"/#network"},icon("link"),"查看状态页"),btn("＋ 添加探测目标",()=>targetForm(),"primary"));
   try {
     const [targets, latest] = await Promise.all([api("/api/targets"), api("/api/probes/latest")]);
     if (!content.isConnected) return;
-    if (!id && targets.length) {
+    if (!id) {
       const records=targets.map(t=>{
         const recent=latest.filter(p=>p.target_id===t.id),round=recent.filter(p=>t.enabled&&state.now_ms-p.at_ms<=Math.max(180,t.interval_seconds*3)*1000);
         const sent=round.reduce((s,p)=>s+p.sent,0),ok=round.reduce((s,p)=>s+p.ok,0);
         const mean=ok?round.reduce((s,p)=>s+(p.mean_ms||0)*p.ok,0)/ok:null;
         const status=t.enabled?(sent?(ok===sent?"正常":ok?"部分失败":"失败"):"待采样"):"停用";
         const last=recent.reduce((v,p)=>Math.max(v,p.at_ms),0),success=sent?100*ok/sent:null;
-        return {t,status,name:t.name,mean,success,last,row:h("tr",{},cell(h("a",{href:"#network/"+t.id},t.name)),cell(opName(t)),cell(t.host+":"+t.port),cell(t.region),cell("TCPing"),cell((t.node_ids?.length||0)+" 节点"),
+        const address=(t.host.includes(":")?"["+t.host+"]":t.host)+":"+t.port;
+        const addressCell=h("span",{class:"address-cell"},h("span",{class:"mono",title:address},address),btn(icon("copy"),async()=>{try{await navigator.clipboard.writeText(address);notice("已复制目标地址")}catch{notice("可选中地址复制",true)}},"copy-address",{"aria-label":"复制 "+t.name+" 的地址"}));
+        return {t,status,name:t.name,mean,success,last,row:h("tr",{},cell(h("a",{href:"#network/"+t.id},t.name)),cell(h("span",{class:"operator-cell"},opName(t),t.operator?null:h("small",{},"自动"))),cell(addressCell),cell(t.region),cell(h("span",{class:"tag"},"TCPing")),cell((t.node_ids?.length||0)+" 节点"),
           cell(status),cell(fixed(mean," ms")),cell(percent(success)),cell(shortTime(last)),cell(h("div",{class:"actions"},btn("编辑",()=>targetForm(t),"small"),h("a",{href:"#network/"+t.id,class:"button small"},"查看"))))};
       });
-      const grid=h("div"),counter=h("span",{class:"tag"});
+      const grid=h("div"),counter=h("span",{class:"tag"}),pages=h("footer",{class:"table-pages"});
       const draw=()=>{
         const q=state.targetSearch.trim().toLowerCase();
         const visible=records.filter(({t,status})=>(!q||(t.name+" "+t.host+":"+t.port).toLowerCase().includes(q))&&(!state.targetRegion||state.targetRegion===t.region)&&(!state.targetState||state.targetState===status)&&(!state.targetOperator||opName(t)===state.targetOperator));
         if(state.targetSort)visible.sort((a,b)=>{const x=a[state.targetSort],y=b[state.targetSort];if(x==null||y==null)return x==null?(y==null?0:1):-1;return (typeof x==="string"?x.localeCompare(y,"zh-CN"):x-y)*state.targetDir});
         const col=(title,key)=>btn(title+(state.targetSort===key?(state.targetDir===1?" ↑":" ↓"):" ↕"),()=>{state.targetDir=state.targetSort===key?-state.targetDir:1;state.targetSort=key;draw()},"table-sort",{"aria-label":"按"+title+"排序"});
-        counter.textContent=visible.length+" / "+targets.length+" 个目标";
-        grid.replaceChildren(table([col("名称","name"),"运营商","地址","分组","类型","节点","状态",col("响应时间","mean"),col("成功率","success"),col("最近检测","last"),"操作"],visible.map(v=>v.row),"没有符合筛选条件的目标"));
+        const count=visible.length,totalPages=Math.max(1,Math.ceil(count/state.targetPageSize));state.targetPage=Math.max(1,Math.min(totalPages,state.targetPage));
+        const start=(state.targetPage-1)*state.targetPageSize,end=Math.min(start+state.targetPageSize,count);
+        counter.textContent=String(count);
+        pages.replaceChildren(h("span",{},count?(start+1)+"–"+end+" / "+count+" · 第 "+state.targetPage+" 页，共 "+totalPages+" 页":"0 个目标"),
+          h("span",{class:"actions"},btn(icon("left"),()=>{state.targetPage--;draw()},"small",{"aria-label":"上一页",disabled:state.targetPage<=1}),
+            h("strong",{},state.targetPage),btn(icon("right"),()=>{state.targetPage++;draw()},"small",{"aria-label":"下一页",disabled:state.targetPage>=totalPages})));
+        grid.replaceChildren(table([col("名称","name"),"运营商","地址","分组","类型","节点","状态",col("响应时间","mean"),col("成功率","success"),col("最近检测","last"),"操作"],visible.slice(start,end).map(v=>v.row),targets.length?"没有符合筛选条件的目标":"还没有 TCPing 目标。添加后可分配来源节点。"));
       };
-      const filter=(label,options,key)=>h("select",{"aria-label":label,onchange:e=>{state[key]=e.target.value;draw()}},["",...options].map(v=>h("option",{value:v,selected:v===state[key]},v||label)));
-      const bar=h("div",{class:"target-filter"},h("input",{type:"search",value:state.targetSearch,"aria-label":"搜索目标",placeholder:"搜索目标名称或地址…",oninput:e=>{state.targetSearch=e.target.value;draw()}}),
-        filter("全部运营商",[...new Set(targets.map(opName))],"targetOperator"),filter("全部分组",[...new Set(targets.map(t=>t.region))].filter(Boolean),"targetRegion"),filter("全部状态",["正常","部分失败","失败","待采样","停用"],"targetState"));
-      content.replaceChildren(h("section",{class:"panel"},panelHeader("监控目标列表",counter),bar,grid));draw();return;
+      const filter=(label,options,key)=>h("select",{"aria-label":label,onchange:e=>{state[key]=e.target.value;state.targetPage=1;draw()}},["",...options].map(v=>h("option",{value:v,selected:v===state[key]},v||label)));
+      const bar=h("div",{class:"target-filter"},h("input",{type:"search",value:state.targetSearch,"aria-label":"搜索目标",placeholder:"搜索目标名称或地址…",oninput:e=>{state.targetSearch=e.target.value;state.targetPage=1;draw()}}),
+        filter("全部分组",[...new Set(targets.map(t=>t.region))].filter(Boolean),"targetRegion"),filter("全部运营商",[...new Set(targets.map(opName))],"targetOperator"),filter("全部状态",["正常","部分失败","失败","待采样","停用"],"targetState"),
+        h("select",{"aria-label":"每页目标数",onchange:e=>{state.targetPageSize=Number(e.target.value);state.targetPage=1;draw()}},[5,20,50,100].map(n=>h("option",{value:n,selected:n===state.targetPageSize},n+" 条/页"))));
+      content.replaceChildren(h("section",{class:"panel target-panel"},panelHeader("监控目标列表",actions()),
+        h("div",{class:"target-counts"},h("strong",{},"全部",counter),h("span",{},"TCPing",h("small",{class:"tag"},targets.length))),bar,grid,pages));draw();return;
     }
     const chosen = id?targets.find(t => t.id === id):targets[0];
     if (!chosen) {
