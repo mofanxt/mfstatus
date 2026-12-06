@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+
+name="mfstatus-agent"
+description="mfstatus 监控 Agent"
+command="/usr/local/bin/mfstatus-agent"
+command_args="-config /etc/mfstatus/agent.json"
+command_user="mfstatus:mfstatus"
+supervisor="supervise-daemon"
+respawn_delay=5
+
+depend() {
+    need net
+}

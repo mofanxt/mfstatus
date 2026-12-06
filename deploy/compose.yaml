@@ -1,0 +1,21 @@
+services:
+  mfstatus:
+    image: ${MFSTATUS_IMAGE:-mfstatus:local}
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - -listen
+      - 127.0.0.1:18088
+      - -dev-http
+      - -db
+      - /data/mfstatus.sqlite
+      - -password-file
+      - /run/secrets/mfstatus-admin
+    volumes:
+      - ./data:/data
+      - ./secrets/admin-password:/run/secrets/mfstatus-admin:ro

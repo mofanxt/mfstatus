@@ -1,0 +1,382 @@
+use crate::VERSION;
+use crate::model::{Host, Interface, Sample, Volume};
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read};
+use std::mem::MaybeUninit;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+pub fn host() -> Host {
+    let read = |path| {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    let release = read("/etc/os-release");
+    let system = release
+        .lines()
+        .find_map(|line| line.strip_prefix("PRETTY_NAME="))
+        .map_or("Linux", |line| line.trim_matches(['"', '\'']));
+    Host {
+        hostname: read("/proc/sys/kernel/hostname"),
+        system: system.to_owned(),
+        kernel: read("/proc/sys/kernel/osrelease"),
+        arch: std::env::consts::ARCH.to_owned(),
+        cores: std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1),
+        version: VERSION,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Counters {
+    read: u64,
+    write: u64,
+}
+
+#[derive(Default)]
+pub struct Collector {
+    previous: Option<(
+        Instant,
+        BTreeMap<String, Counters>,
+        BTreeMap<String, Counters>,
+    )>,
+    selected: Vec<String>,
+}
+
+impl Collector {
+    pub fn collect(&mut self, stamp: u64, now: Instant, configured: Option<&[String]>) -> Sample {
+        let net = network();
+        let disks = disks();
+        let mut selected = configured
+            .filter(|items| !items.is_empty())
+            .map_or_else(|| default_network(&net), |v| v.to_vec());
+        selected.sort_unstable();
+        let (memory, swap, total) = memory();
+        let (load1, load5, load15, uptime) = uptime_and_load();
+        let (tcp, established) = tcp();
+        let mut s = Sample {
+            at_ms: stamp,
+            mem: memory,
+            mem_total: total,
+            swap,
+            load1,
+            load5,
+            load15,
+            uptime,
+            tcp,
+            tcp_established: established,
+            volumes: volumes(),
+            temp_c: temperature(),
+            interfaces: net
+                .iter()
+                .take(64)
+                .map(|(name, c)| Interface {
+                    name: name.clone(),
+                    rx_counter: c.read,
+                    tx_counter: c.write,
+                    selected: selected.contains(name),
+                })
+                .collect(),
+            ..Sample::default()
+        };
+        if let Some((prior, old_net, old_disk)) = self.previous.take() {
+            let elapsed = now.saturating_duration_since(prior).as_secs_f64();
+            if elapsed > 0.0 {
+                if selected == self.selected {
+                    if let Some(delta) = difference(&old_net, &net, selected.iter()) {
+                        s.rx_bytes = delta.read;
+                        s.tx_bytes = delta.write;
+                        s.rx_bps = Some(delta.read as f64 / elapsed);
+                        s.tx_bps = Some(delta.write as f64 / elapsed);
+                    }
+                }
+                if let Some(delta) = difference(&old_disk, &disks, disks.keys()) {
+                    s.disk_read_bps = Some(delta.read as f64 / elapsed);
+                    s.disk_write_bps = Some(delta.write as f64 / elapsed);
+                }
+            }
+        }
+        self.selected = selected;
+        self.previous = Some((now, net, disks));
+        s
+    }
+}
+
+fn difference<'a>(
+    before: &BTreeMap<String, Counters>,
+    after: &BTreeMap<String, Counters>,
+    keys: impl Iterator<Item = &'a String>,
+) -> Option<Counters> {
+    let mut sum: Option<Counters> = None;
+    for key in keys {
+        if let (Some(a), Some(b)) = (before.get(key), after.get(key)) {
+            if let (Some(r), Some(w)) = (b.read.checked_sub(a.read), b.write.checked_sub(a.write)) {
+                let mut change = sum.unwrap_or(Counters { read: 0, write: 0 });
+                change.read = change.read.saturating_add(r);
+                change.write = change.write.saturating_add(w);
+                sum = Some(change);
+            }
+        }
+    }
+    sum
+}
+
+fn lines(path: &str, mut each: impl FnMut(&str)) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    for line in BufReader::with_capacity(8192, file.take(64 << 20)).lines() {
+        match line {
+            Ok(s) => each(&s),
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+fn memory() -> (Option<f64>, Option<f64>, Option<u64>) {
+    let mut counters = BTreeMap::new();
+    lines("/proc/meminfo", |line| {
+        if let Some((key, value)) = line.split_once(':')
+            && let Some(number) = value
+                .split_ascii_whitespace()
+                .next()
+                .and_then(|x| x.parse::<u64>().ok())
+        {
+            counters.insert(key.to_owned(), number.saturating_mul(1024));
+        }
+    });
+    let total = counters.get("MemTotal").copied().filter(|n| *n > 0);
+    let available = counters.get("MemAvailable").copied().unwrap_or_else(|| {
+        ["MemFree", "Buffers", "Cached"]
+            .iter()
+            .map(|k| counters.get(*k).copied().unwrap_or(0))
+            .sum()
+    });
+    let mem_pct = total.map(|n| 100.0 * n.saturating_sub(available) as f64 / n as f64);
+    let swap = counters
+        .get("SwapTotal")
+        .copied()
+        .filter(|n| *n > 0)
+        .map(|n| {
+            let free = counters.get("SwapFree").copied().unwrap_or(0);
+            100.0 * n.saturating_sub(free) as f64 / n as f64
+        });
+    (mem_pct, swap, total)
+}
+
+fn uptime_and_load() -> (Option<f64>, Option<f64>, Option<f64>, Option<u64>) {
+    let values = fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let mut it = values
+        .split_ascii_whitespace()
+        .take(3)
+        .map(|n| n.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0));
+    let uptime = fs::read_to_string("/proc/uptime").ok().and_then(|s| {
+        s.split_ascii_whitespace()
+            .next()?
+            .split('.')
+            .next()?
+            .parse()
+            .ok()
+    });
+    (
+        it.next().flatten(),
+        it.next().flatten(),
+        it.next().flatten(),
+        uptime,
+    )
+}
+
+fn tcp() -> (Option<u64>, Option<u64>) {
+    let (mut total, mut established) = (0, 0);
+    let mut read = false;
+    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        read |= lines(path, |line| {
+            let mut fields = line.split_ascii_whitespace();
+            if fields.next().is_some_and(|name| name.ends_with(':'))
+                && let Some(state) = fields.nth(2)
+            {
+                total += 1;
+                established += u64::from(state == "01");
+            }
+        });
+    }
+    (read.then_some(total), read.then_some(established))
+}
+
+fn network() -> BTreeMap<String, Counters> {
+    let mut out = BTreeMap::new();
+    lines("/proc/net/dev", |line| {
+        let Some((name, payload)) = line.split_once(':') else {
+            return;
+        };
+        let name = name.trim();
+        if name == "lo" || name.is_empty() {
+            return;
+        }
+        let mut fields = payload.split_ascii_whitespace();
+        if let (Some(rx), Some(tx)) = (fields.next(), fields.nth(7))
+            && let (Ok(read), Ok(write)) = (rx.parse(), tx.parse())
+        {
+            out.insert(name.to_owned(), Counters { read, write });
+        }
+    });
+    out
+}
+
+fn default_network(net: &BTreeMap<String, Counters>) -> Vec<String> {
+    let mut best: Option<(String, u64)> = None;
+    lines("/proc/net/route", |line| {
+        let f: Vec<_> = line.split_ascii_whitespace().collect();
+        if f.len() >= 8
+            && f[1] == "00000000"
+            && f[7] == "00000000"
+            && net.contains_key(f[0])
+            && let (Ok(flags), Ok(metric)) = (u64::from_str_radix(f[3], 16), f[6].parse::<u64>())
+            && flags & 1 != 0
+            && best.as_ref().is_none_or(|(_, p)| metric < *p)
+        {
+            best = Some((f[0].to_owned(), metric));
+        }
+    });
+    if best.is_none() {
+        lines("/proc/net/ipv6_route", |line| {
+            let f: Vec<_> = line.split_ascii_whitespace().collect();
+            if f.len() >= 10
+                && f[0] == "00000000000000000000000000000000"
+                && f[1] == "00"
+                && net.contains_key(f[9])
+                && let (Ok(flags), Ok(metric)) =
+                    (u64::from_str_radix(f[8], 16), u64::from_str_radix(f[5], 16))
+                && flags & 1 != 0
+                && best.as_ref().is_none_or(|(_, p)| metric < *p)
+            {
+                best = Some((f[9].to_owned(), metric));
+            }
+        });
+    }
+    if let Some((name, _)) = best {
+        vec![name]
+    } else if net.len() == 1 {
+        net.keys().cloned().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+fn disks() -> BTreeMap<String, Counters> {
+    let mut out = BTreeMap::new();
+    lines("/proc/diskstats", |line| {
+        let f: Vec<_> = line.split_ascii_whitespace().collect();
+        if f.len() < 14
+            || ["loop", "ram", "zram"]
+                .iter()
+                .any(|prefix| f[2].starts_with(prefix))
+        {
+            return;
+        }
+        let slaves = Path::new("/sys/block").join(f[2]).join("slaves");
+        if !fs::read_dir(slaves).is_ok_and(|mut entries| entries.next().is_none()) {
+            return;
+        }
+        if let (Ok(read), Ok(write)) = (f[5].parse::<u64>(), f[9].parse::<u64>()) {
+            out.insert(
+                f[2].to_owned(),
+                Counters {
+                    read: read.saturating_mul(512),
+                    write: write.saturating_mul(512),
+                },
+            );
+        }
+    });
+    out
+}
+
+fn unescape_mount(path: &str) -> String {
+    path.replace(r"\040", " ")
+        .replace(r"\011", "\t")
+        .replace(r"\012", "\n")
+        .replace(r"\134", "\\")
+}
+
+fn volumes() -> Vec<Volume> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let allowed = [
+        "ext2", "ext3", "ext4", "xfs", "btrfs", "overlay", "vfat", "exfat", "ntfs3", "zfs", "f2fs",
+        "ubifs",
+    ];
+    lines("/proc/self/mountinfo", |line| {
+        let Some((a, b)) = line.split_once(" - ") else {
+            return;
+        };
+        let Some(root) = a.split_ascii_whitespace().nth(4) else {
+            return;
+        };
+        let mut right = b.split_ascii_whitespace();
+        let (Some(fs), Some(device)) = (right.next(), right.next()) else {
+            return;
+        };
+        let mount = unescape_mount(root);
+        if found.len() >= 32 || !allowed.contains(&fs) || seen.contains(&mount) {
+            return;
+        }
+        let Ok(path) = CString::new(mount.as_bytes()) else {
+            return;
+        };
+        let mut values = MaybeUninit::<libc::statvfs>::uninit();
+        // libc 只在调用成功时写入完整的 statvfs 结构。
+        let result = unsafe { libc::statvfs(path.as_ptr(), values.as_mut_ptr()) };
+        if result != 0 {
+            return;
+        }
+        let v = unsafe { values.assume_init() };
+        if v.f_blocks == 0 || v.f_bfree > v.f_blocks || v.f_bavail > v.f_blocks {
+            return;
+        }
+        let block_size = v.f_frsize.max(1);
+        seen.insert(mount.clone());
+        found.push(Volume {
+            mount,
+            device: unescape_mount(device),
+            fs: fs.to_owned(),
+            total: v.f_blocks.saturating_mul(block_size),
+            used: (v.f_blocks - v.f_bfree).saturating_mul(block_size),
+            available: v.f_bavail.saturating_mul(block_size),
+        });
+    });
+    found.sort_unstable_by(|a, b| a.mount.cmp(&b.mount));
+    found
+}
+
+fn temperature() -> Option<f64> {
+    fn paths(dir: &str, prefix: &'static str) -> impl Iterator<Item = PathBuf> + use<> {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter_map(move |e| {
+                e.file_name()
+                    .to_str()?
+                    .starts_with(prefix)
+                    .then(|| e.path())
+            })
+    }
+    let thermal = paths("/sys/class/thermal", "thermal_zone").map(|p| p.join("temp"));
+    let hwmon = paths("/sys/class/hwmon", "hwmon")
+        .take(16)
+        .flat_map(|p| paths(&p.to_string_lossy(), "temp"))
+        .filter(|path| path.to_string_lossy().ends_with("_input"));
+    thermal
+        .chain(hwmon)
+        .take(64)
+        .filter_map(|p| fs::read_to_string(p).ok()?.trim().parse::<i32>().ok())
+        .filter(|v| (-40000..=150000).contains(v))
+        .max()
+        .map(|v| f64::from(v) / 1000.0)
+}

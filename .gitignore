@@ -1,0 +1,12 @@
+/bin/
+/data/
+/agent.json
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+.env
+.DS_Store
+/agent/target/
+/deploy/data/
+/deploy/secrets/

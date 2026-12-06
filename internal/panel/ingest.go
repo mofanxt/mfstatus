@@ -1,0 +1,213 @@
+package panel
+
+import (
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"math"
+	"time"
+
+	"github.com/mofanxt/mfstatus/internal/model"
+)
+
+func authorizeAgent(ctx context.Context, tx *sql.Tx, id, token string) (model.NodeSettings, int64, int64, error) {
+	var p model.NodeSettings
+	var hash, body []byte
+	var version, newest int64
+	if len(id) != 24 || len(token) != 43 {
+		return p, 0, 0, errDenied
+	}
+	err := tx.QueryRowContext(ctx, "SELECT key_hash,settings,config_version,newest_ms FROM nodes WHERE id=?", id).
+		Scan(&hash, &body, &version, &newest)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && subtle.ConstantTimeCompare(hash, hashSecret(token)) != 1) {
+		return p, 0, 0, errDenied
+	}
+	if err != nil {
+		return p, 0, 0, err
+	}
+	if err := json.Unmarshal(body, &p); err != nil {
+		return p, 0, 0, err
+	}
+	if !p.Enabled {
+		return p, 0, 0, errDisabled
+	}
+	return p, version, newest, nil
+}
+
+func (s *store) policy(ctx context.Context, id, token string) (model.Policy, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return model.Policy{}, err
+	}
+	defer tx.Rollback()
+	p, version, _, err := authorizeAgent(ctx, tx, id, token)
+	if err != nil {
+		return model.Policy{}, err
+	}
+	targets, err := readTargets(ctx, tx, id)
+	if err != nil {
+		return model.Policy{}, err
+	}
+	if p.CPUMode == "" {
+		p.CPUMode = model.CPUModePeak
+	}
+	return model.Policy{Version: version, ReportSeconds: p.ReportSeconds, PollSeconds: p.PollSeconds,
+		Interfaces: p.Interfaces, CPUMode: p.CPUMode, Targets: targets}, tx.Commit()
+}
+
+func between(value *float64, lo, hi float64) bool {
+	return value == nil || (!math.IsNaN(*value) && *value >= lo && *value <= hi)
+}
+
+func validSample(s model.Sample) bool {
+	if s.AtMS <= 0 || s.CPUCoveredMS < 0 || s.CPUCoveredMS > 3700_000 ||
+		s.RxBytes < 0 || s.TxBytes < 0 || s.RxBytes > 1<<45 || s.TxBytes > 1<<45 ||
+		len(s.Volumes) > 32 || len(s.Interfaces) > 64 ||
+		(s.CPUAvg == nil && s.CPUPeak == nil) != (s.CPUCoveredMS == 0) {
+		return false
+	}
+	for _, v := range []*float64{s.CPUAvg, s.CPUPeak, s.Mem, s.Swap} {
+		if !between(v, 0, 100) {
+			return false
+		}
+	}
+	if s.CPUAvg != nil && s.CPUPeak != nil && *s.CPUAvg > *s.CPUPeak+1e-8 {
+		return false
+	}
+	for _, v := range []*float64{s.Load1, s.Load5, s.Load15, s.RxBPS, s.TxBPS, s.DiskReadBPS, s.DiskWriteBPS} {
+		if !between(v, 0, 1<<45) {
+			return false
+		}
+	}
+	if !between(s.TempC, -40, 150) || s.MemTotal != nil && *s.MemTotal < 0 || s.Uptime != nil && *s.Uptime < 0 ||
+		s.TCP != nil && *s.TCP < 0 || s.TCPEstablished != nil && *s.TCPEstablished < 0 {
+		return false
+	}
+	for _, v := range s.Volumes {
+		if len(v.Mount) > 4096 || len(v.Device) > 4096 || len(v.FS) > 64 ||
+			v.Total < 0 || v.Used < 0 || v.Used > v.Total || v.Available < 0 || v.Available > v.Total {
+			return false
+		}
+	}
+	for _, i := range s.Interfaces {
+		if len(i.Name) > 64 || i.RxCounter < 0 || i.TxCounter < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func validProbe(p model.Probe) bool {
+	if len(p.TargetID) != 24 || p.Revision < 1 || p.AtMS <= 0 || p.Sent < 1 || p.Sent > 5 || p.OK < 0 || p.OK > p.Sent {
+		return false
+	}
+	if p.OK == 0 {
+		return p.MeanMS == nil && p.MinMS == nil && p.MaxMS == nil && p.JitterMS == nil
+	}
+	return p.MeanMS != nil && p.MinMS != nil && p.MaxMS != nil && *p.MinMS <= *p.MeanMS+1e-8 && *p.MeanMS <= *p.MaxMS+1e-8 &&
+		between(p.MeanMS, 0, 60000) && between(p.MinMS, 0, 60000) && between(p.MaxMS, 0, 60000) && between(p.JitterMS, 0, 60000)
+}
+
+const insertSample = `INSERT INTO samples(
+  node_id,at_ms,cpu_avg,cpu_peak,cpu_covered_ms,mem,swap,load1,load5,load15,rx_bps,tx_bps,disk_read_bps,disk_write_bps,tcp,tcp_established,temp_c)
+  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id,at_ms) DO NOTHING`
+
+func saveSample(ctx context.Context, tx *sql.Tx, node string, s model.Sample, zone *time.Location) (bool, error) {
+	result, err := tx.ExecContext(ctx, insertSample, node, s.AtMS, s.CPUAvg, s.CPUPeak, s.CPUCoveredMS, s.Mem, s.Swap,
+		s.Load1, s.Load5, s.Load15, s.RxBPS, s.TxBPS, s.DiskReadBPS, s.DiskWriteBPS, s.TCP, s.TCPEstablished, s.TempC)
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil || rows == 0 {
+		return false, err
+	}
+	if s.RxBytes != 0 || s.TxBytes != 0 {
+		day := time.UnixMilli(s.AtMS).In(zone).Format(dateLayout)
+		_, err = tx.ExecContext(ctx, `INSERT INTO daily_traffic(node_id,day,rx_bytes,tx_bytes) VALUES(?,?,?,?)
+		  ON CONFLICT(node_id,day) DO UPDATE SET rx_bytes=rx_bytes+excluded.rx_bytes,tx_bytes=tx_bytes+excluded.tx_bytes`,
+			node, day, s.RxBytes, s.TxBytes)
+	}
+	return true, err
+}
+
+func (s *store) report(ctx context.Context, id, token string, r model.Report, now time.Time) error {
+	if len(r.Samples) == 0 || len(r.Samples) > model.MaxBatch || len(r.Probes) > 128 || r.AppliedVersion < 0 ||
+		len(r.Host.Hostname) > 255 || len(r.Host.System) > 255 || len(r.Host.Kernel) > 255 ||
+		len(r.Host.Arch) > 32 || len(r.Host.Version) > 64 || r.Host.Cores < 0 || r.Host.Cores > 65536 {
+		return invalid("上报批次大小或主机信息无效")
+	}
+	future := now.Add(90 * time.Second).UnixMilli()
+	for _, sample := range r.Samples {
+		if !validSample(sample) || sample.AtMS > future {
+			return invalid("指标超出范围或节点时钟超前")
+		}
+	}
+	for _, probe := range r.Probes {
+		if !validProbe(probe) || probe.AtMS > future {
+			return invalid("TCPing 结果无效或节点时钟超前")
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, version, newest, err := authorizeAgent(ctx, tx, id, token)
+	if err != nil {
+		return err
+	}
+	if r.AppliedVersion > version {
+		return invalid("策略版本无效")
+	}
+	metricCutoff := now.AddDate(0, 0, -s.metricDays).UnixMilli()
+	probeCutoff := now.AddDate(0, 0, -s.probeDays).UnixMilli()
+	var latest *model.Sample
+	for _, sample := range r.Samples {
+		if sample.AtMS < metricCutoff {
+			continue
+		}
+		added, err := saveSample(ctx, tx, id, sample, s.zone)
+		if err != nil {
+			return err
+		}
+		if added && sample.AtMS > newest {
+			latest, newest = &sample, sample.AtMS
+		}
+	}
+	for _, p := range r.Probes {
+		if p.AtMS < probeCutoff {
+			continue
+		}
+		// 过期策略或已经取消分配的结果不能计入新目标。
+		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO probes(target_id,node_id,revision,at_ms,sent,ok,mean_ms,min_ms,max_ms,jitter_ms)
+		  SELECT t.id,a.node_id,t.revision,?,?,?,?,?,?,?
+		  FROM targets t JOIN assignments a ON a.target_id=t.id
+		  WHERE t.id=? AND a.node_id=? AND t.revision=? AND json_extract(t.settings,'$.enabled')=1`,
+			p.AtMS, p.Sent, p.OK, p.MeanMS, p.MinMS, p.MaxMS, p.JitterMS, p.TargetID, id, p.Revision)
+		if err != nil {
+			return err
+		}
+	}
+	// 到达时刻决定在线，采样时刻决定最新样本，旧批次不能覆盖新快照。
+	if _, err := tx.ExecContext(ctx, "UPDATE nodes SET last_seen_ms=max(last_seen_ms,?),applied_version=max(applied_version,?) WHERE id=?",
+		now.UnixMilli(), r.AppliedVersion, id); err != nil {
+		return err
+	}
+	if latest != nil {
+		host, err := json.Marshal(r.Host)
+		if err != nil {
+			return err
+		}
+		value, err := json.Marshal(latest)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET newest_ms=?,host=?,latest=? WHERE id=?", newest, string(host), string(value), id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

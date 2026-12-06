@@ -1,0 +1,605 @@
+package panel
+
+import (
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mofanxt/mfstatus/internal/model"
+)
+
+//go:embed web
+var web embed.FS
+
+type Options struct {
+	Database            string
+	Password            string
+	Zone                *time.Location
+	MetricDays          int
+	ProbeDays           int
+	AllowInsecureCookie bool
+	Demo                bool
+}
+
+type Server struct {
+	store    *store
+	handler  http.Handler
+	password []byte
+	secure   bool
+
+	mu       sync.Mutex
+	sessions map[string]time.Time
+	attempts map[string]loginAttempts
+}
+
+type loginAttempts struct {
+	count int
+	until time.Time
+}
+
+const sessionCookie = "mfstatus_session"
+
+func New(options Options) (*Server, error) {
+	if len(options.Password) < 12 || len(options.Password) > 256 {
+		return nil, errors.New("管理员密码长度须为 12 至 256 字节")
+	}
+	if options.Zone == nil || options.MetricDays < 1 || options.MetricDays > 365 ||
+		options.ProbeDays < 1 || options.ProbeDays > 365 {
+		return nil, errors.New("时区或保留天数无效")
+	}
+	store, err := openStore(options.Database, options.Zone, options.MetricDays, options.ProbeDays)
+	if err != nil {
+		return nil, err
+	}
+	if options.Demo {
+		if err := store.seedDemo(context.Background(), time.Now()); err != nil {
+			store.db.Close()
+			return nil, err
+		}
+	}
+	s := &Server{
+		store: store, password: hashSecret(options.Password), secure: !options.AllowInsecureCookie,
+		sessions: make(map[string]time.Time), attempts: make(map[string]loginAttempts),
+	}
+	s.handler = s.routes()
+	return s, nil
+}
+
+func (s *Server) Close() error { return s.store.db.Close() }
+
+func (s *Server) Maintenance(ctx context.Context) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		if err := s.store.prune(ctx, time.Now()); err != nil && ctx.Err() == nil {
+			log.Printf("清理历史数据失败：%v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	h.Set("Cache-Control", "no-store")
+	if s.secure {
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+	}
+	s.handler.ServeHTTP(w, r)
+}
+
+func (s *Server) routes() http.Handler {
+	m := http.NewServeMux()
+	static, _ := fs.Sub(web, "web")
+	files := http.FileServerFS(static)
+	m.Handle("GET /{$}", files)
+	m.HandleFunc("GET /assets/{file}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("file")
+		switch name {
+		case "app.js", "charts.js", "forms.js", "style.css", "favicon.png":
+			http.ServeFileFS(w, r, static, name)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	m.HandleFunc("GET /api/session", s.session)
+	m.HandleFunc("POST /api/session", s.login)
+	m.HandleFunc("GET /api/agent/policy", s.agentPolicy)
+	m.HandleFunc("POST /api/agent/report", s.agentReport)
+	for path, handler := range map[string]http.HandlerFunc{
+		"DELETE /api/session":              s.logout,
+		"GET /api/overview":                s.overview,
+		"GET /api/groups":                  s.listGroups,
+		"POST /api/groups":                 s.saveGroup,
+		"PUT /api/groups/{id}":             s.saveGroup,
+		"DELETE /api/groups/{id}":          s.removeGroup,
+		"GET /api/nodes":                   s.listNodes,
+		"POST /api/nodes":                  s.saveNode,
+		"GET /api/nodes/{id}":              s.nodeDetail,
+		"PUT /api/nodes/{id}":              s.saveNode,
+		"DELETE /api/nodes/{id}":           s.removeNode,
+		"PATCH /api/nodes/settings":        s.batchSettings,
+		"POST /api/nodes/{id}/token":       s.rotateToken,
+		"GET /api/nodes/{id}/history":      s.nodeHistory,
+		"GET /api/nodes/{id}/payments":     s.payments,
+		"POST /api/nodes/{id}/payments":    s.recordPayment,
+		"POST /api/nodes/{id}/calibration": s.calibrate,
+		"GET /api/targets":                 s.listTargets,
+		"POST /api/targets":                s.saveTarget,
+		"PUT /api/targets/{id}":            s.saveTarget,
+		"DELETE /api/targets/{id}":         s.removeTarget,
+		"GET /api/probes/latest":           s.latestProbes,
+		"GET /api/targets/{id}/history":    s.targetHistory,
+	} {
+		m.HandleFunc(path, s.admin(handler))
+	}
+	return m
+}
+
+func (s *Server) sameOrigin(r *http.Request) bool {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	scheme := "https"
+	if !s.secure {
+		scheme = "http"
+	}
+	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host) &&
+		u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
+}
+
+func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.loggedIn(r) {
+			send(w, nil, errDenied)
+			return
+		}
+		if r.Method != http.MethodGet && !s.sameOrigin(r) {
+			send(w, nil, errDisabled)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) loggedIn(r *http.Request) bool {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || len(c.Value) != 43 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessions[c.Value].After(time.Now())
+}
+
+func (s *Server) session(w http.ResponseWriter, r *http.Request) {
+	send(w, map[string]bool{"logged_in": s.loggedIn(r)}, nil)
+}
+
+func (s *Server) allowLogin(r *http.Request, now time.Time) bool {
+	addr, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		addr = r.RemoteAddr
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	expiry := now.Add(5 * time.Minute)
+	for key, value := range s.attempts {
+		if !value.until.After(now) {
+			delete(s.attempts, key)
+		}
+	}
+	item, found := s.attempts[addr]
+	if !found {
+		if len(s.attempts) >= 512 {
+			return false
+		}
+		item.until = expiry
+	}
+	if item.count >= 12 {
+		return false
+	}
+	item.count++
+	s.attempts[addr] = item
+	return true
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if !s.sameOrigin(r) {
+		send(w, nil, errDenied)
+		return
+	}
+	var body struct {
+		Password string `json:"password"`
+	}
+	if !read(w, r, &body, 2048) {
+		return
+	}
+	now := time.Now()
+	if !s.allowLogin(r, now) {
+		w.Header().Set("Retry-After", "300")
+		sendStatus(w, http.StatusTooManyRequests, map[string]string{"error": "登录尝试过多，请稍后再试"})
+		return
+	}
+	if subtle.ConstantTimeCompare(s.password, hashSecret(body.Password)) != 1 {
+		send(w, nil, errDenied)
+		return
+	}
+	token, expiry := secret(), now.Add(24*time.Hour)
+	s.mu.Lock()
+	for key, expires := range s.sessions {
+		if !expires.After(now) {
+			delete(s.sessions, key)
+		}
+	}
+	if len(s.sessions) >= 64 {
+		var oldest string
+		for key, expires := range s.sessions {
+			if oldest == "" || expires.Before(s.sessions[oldest]) {
+				oldest = key
+			}
+		}
+		delete(s.sessions, oldest)
+	}
+	s.sessions[token] = expiry
+	s.mu.Unlock()
+	s.setCookie(w, token, expiry, 86400)
+	send(w, map[string]bool{"logged_in": true}, nil)
+}
+
+func (s *Server) setCookie(w http.ResponseWriter, value string, expires time.Time, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: value, Path: "/", Expires: expires, MaxAge: maxAge,
+		HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteStrictMode})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	c, _ := r.Cookie(sessionCookie)
+	s.mu.Lock()
+	delete(s.sessions, c.Value)
+	s.mu.Unlock()
+	s.setCookie(w, "", time.Unix(1, 0), -1)
+	send(w, map[string]bool{"logged_in": false}, nil)
+}
+
+func read(w http.ResponseWriter, r *http.Request, target any, limit int64) bool {
+	kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if kind != "application/json" {
+		sendStatus(w, http.StatusUnsupportedMediaType, map[string]string{"error": "请求须使用 JSON"})
+		return false
+	}
+	body := http.MaxBytesReader(w, r.Body, limit)
+	defer body.Close()
+	d := json.NewDecoder(body)
+	d.DisallowUnknownFields()
+	err := d.Decode(target)
+	if err == nil {
+		if err = d.Decode(new(any)); err == io.EOF {
+			return true
+		}
+	}
+	var size *http.MaxBytesError
+	if errors.As(err, &size) {
+		sendStatus(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "请求体过大"})
+		return false
+	}
+	send(w, nil, invalid("JSON 格式不正确"))
+	return false
+}
+
+func sendStatus(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func send(w http.ResponseWriter, data any, err error) {
+	if err == nil {
+		if data == nil {
+			data = map[string]bool{"ok": true}
+		}
+		sendStatus(w, http.StatusOK, data)
+		return
+	}
+	status, message := http.StatusInternalServerError, "服务暂时不可用"
+	switch {
+	case errors.Is(err, errInvalid):
+		status, message = http.StatusBadRequest, err.Error()
+	case errors.Is(err, errMissing):
+		status, message = http.StatusNotFound, errMissing.Error()
+	case errors.Is(err, errConflict):
+		status, message = http.StatusConflict, err.Error()
+	case errors.Is(err, errDenied):
+		status, message = http.StatusUnauthorized, errDenied.Error()
+	case errors.Is(err, errDisabled):
+		status, message = http.StatusForbidden, "操作不允许"
+	default:
+		log.Printf("接口执行失败：%v", err)
+	}
+	sendStatus(w, status, map[string]string{"error": message})
+}
+
+func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	nodes, err := s.store.nodes(r.Context(), "", now)
+	if err != nil {
+		send(w, nil, err)
+		return
+	}
+	groups, err := s.store.groups(r.Context())
+	send(w, map[string]any{"nodes": nodes, "groups": groups, "now_ms": now.UnixMilli(), "timezone": s.store.zone.String(),
+		"metric_days": s.store.metricDays, "probe_days": s.store.probeDays}, err)
+}
+
+func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
+	result, err := s.store.groups(r.Context())
+	send(w, result, err)
+}
+
+func groupID(r *http.Request) (int64, error) {
+	raw := r.PathValue("id")
+	if raw == "" {
+		return 0, nil
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 1 {
+		return 0, invalid("分组 ID 无效")
+	}
+	return id, nil
+}
+
+func (s *Server) saveGroup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if !read(w, r, &body, 4096) {
+		return
+	}
+	id, err := groupID(r)
+	if err != nil {
+		send(w, nil, err)
+		return
+	}
+	result, err := s.store.saveGroup(r.Context(), id, body.Name)
+	send(w, result, err)
+}
+
+func (s *Server) removeGroup(w http.ResponseWriter, r *http.Request) {
+	id, err := groupID(r)
+	if err == nil {
+		err = changed(s.store.db.ExecContext(r.Context(), "DELETE FROM node_groups WHERE id=?", id))
+	}
+	send(w, nil, err)
+}
+
+func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
+	result, err := s.store.nodes(r.Context(), "", time.Now())
+	send(w, result, err)
+}
+
+func (s *Server) nodeDetail(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.nodes(r.Context(), r.PathValue("id"), time.Now())
+	if err != nil {
+		send(w, nil, err)
+		return
+	}
+	send(w, items[0], nil)
+}
+
+func (s *Server) saveNode(w http.ResponseWriter, r *http.Request) {
+	var settings model.NodeSettings
+	if read(w, r, &settings, 16<<10) {
+		receipt, err := s.store.saveNode(r.Context(), r.PathValue("id"), settings)
+		send(w, receipt, err)
+	}
+}
+
+func (s *Server) removeNode(w http.ResponseWriter, r *http.Request) {
+	send(w, nil, changed(s.store.db.ExecContext(r.Context(), "DELETE FROM nodes WHERE id=?", r.PathValue("id"))))
+}
+
+func (s *Server) rotateToken(w http.ResponseWriter, r *http.Request) {
+	result, err := s.store.rotateToken(r.Context(), r.PathValue("id"))
+	send(w, result, err)
+}
+
+type settingsUpdate struct {
+	IDs     []string `json:"ids"`
+	Report  *int     `json:"report_seconds"`
+	Poll    *int     `json:"poll_seconds"`
+	CPUMode *string  `json:"cpu_mode"`
+}
+
+func (s *Server) batchSettings(w http.ResponseWriter, r *http.Request) {
+	var form settingsUpdate
+	if !read(w, r, &form, 32<<10) {
+		return
+	}
+	affected, err := s.store.updateSettings(r.Context(), form)
+	send(w, map[string]int{"updated": affected}, err)
+}
+
+func (s *store) updateSettings(ctx context.Context, form settingsUpdate) (int, error) {
+	if len(form.IDs) == 0 || len(form.IDs) > 256 || (form.Report == nil && form.Poll == nil && form.CPUMode == nil) {
+		return 0, invalid("须选择节点并填写至少一项设置")
+	}
+	if form.CPUMode != nil && *form.CPUMode != model.CPUModePeak && *form.CPUMode != model.CPUModeAverage {
+		return 0, invalid("CPU 上报方式无效")
+	}
+	for _, interval := range []*int{form.Report, form.Poll} {
+		if interval != nil && (*interval < 10 || *interval > 3600) {
+			return 0, invalid("间隔须在 10 至 3600 秒之间")
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	affected := 0
+	seen := make(map[string]bool)
+	for _, id := range form.IDs {
+		if seen[id] || len(id) != 24 {
+			return 0, invalid("节点 ID 无效或重复")
+		}
+		seen[id] = true
+		var report, poll int
+		var mode string
+		err := tx.QueryRowContext(ctx, `SELECT json_extract(settings,'$.report_seconds'),json_extract(settings,'$.poll_seconds'),
+			coalesce(json_extract(settings,'$.cpu_mode'),'peak') FROM nodes WHERE id=?`, id).Scan(&report, &poll, &mode)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, errMissing
+		}
+		if err != nil {
+			return 0, err
+		}
+		newReport, newPoll, newMode := report, poll, mode
+		if form.Report != nil {
+			newReport = *form.Report
+		}
+		if form.Poll != nil {
+			newPoll = *form.Poll
+		}
+		if form.CPUMode != nil {
+			newMode = *form.CPUMode
+		}
+		if report == newReport && poll == newPoll && mode == newMode {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET settings=json_set(settings,'$.report_seconds',?,'$.poll_seconds',?,'$.cpu_mode',?),
+		  config_version=config_version+1 WHERE id=?`, newReport, newPoll, newMode, id); err != nil {
+			return 0, err
+		}
+		affected++
+	}
+	return affected, tx.Commit()
+}
+
+func rangeHours(r *http.Request, days int) (int, error) {
+	raw := r.URL.Query().Get("hours")
+	if raw == "" {
+		return 1, nil
+	}
+	h, err := strconv.Atoi(raw)
+	if err != nil || h < 1 || h > days*24 {
+		return 0, invalid("历史范围超出数据保留期")
+	}
+	return h, nil
+}
+
+func (s *Server) nodeHistory(w http.ResponseWriter, r *http.Request) {
+	h, err := rangeHours(r, s.store.metricDays)
+	if err != nil {
+		send(w, nil, err)
+		return
+	}
+	result, err := s.store.history(r.Context(), r.PathValue("id"), h, time.Now())
+	send(w, result, err)
+}
+
+func (s *Server) payments(w http.ResponseWriter, r *http.Request) {
+	data, err := s.store.payments(r.Context(), r.PathValue("id"))
+	send(w, data, err)
+}
+
+func (s *Server) recordPayment(w http.ResponseWriter, r *http.Request) {
+	var p model.Payment
+	if read(w, r, &p, 16<<10) {
+		send(w, nil, s.store.recordPayment(r.Context(), r.PathValue("id"), p, time.Now()))
+	}
+}
+
+func (s *Server) calibrate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		UsedBytes   int64  `json:"used_bytes"`
+		PeriodStart string `json:"period_start"`
+	}
+	if read(w, r, &body, 4096) {
+		send(w, nil, s.store.calibrate(r.Context(), r.PathValue("id"), body.UsedBytes, body.PeriodStart, time.Now()))
+	}
+}
+
+func (s *Server) listTargets(w http.ResponseWriter, r *http.Request) {
+	data, err := s.store.targets(r.Context())
+	send(w, data, err)
+}
+
+func (s *Server) saveTarget(w http.ResponseWriter, r *http.Request) {
+	var source model.Target
+	if read(w, r, &source, 32<<10) {
+		id, err := s.store.saveTarget(r.Context(), r.PathValue("id"), source)
+		send(w, map[string]string{"id": id}, err)
+	}
+}
+
+func (s *Server) removeTarget(w http.ResponseWriter, r *http.Request) {
+	send(w, nil, s.store.deleteTarget(r.Context(), r.PathValue("id")))
+}
+
+func (s *Server) latestProbes(w http.ResponseWriter, r *http.Request) {
+	data, err := s.store.latestProbes(r.Context())
+	send(w, data, err)
+}
+
+func (s *Server) targetHistory(w http.ResponseWriter, r *http.Request) {
+	h, err := rangeHours(r, s.store.probeDays)
+	if err != nil {
+		send(w, nil, err)
+		return
+	}
+	node := r.URL.Query().Get("node")
+	if len(node) != 24 {
+		send(w, nil, invalid("须指定探测来源节点"))
+		return
+	}
+	result, err := s.store.targetHistory(r.Context(), r.PathValue("id"), node, h, time.Now())
+	send(w, result, err)
+}
+
+func agentIdentity(r *http.Request) (string, string) {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return r.Header.Get("X-MF-Node"), token
+}
+
+func (s *Server) agentPolicy(w http.ResponseWriter, r *http.Request) {
+	id, token := agentIdentity(r)
+	value, err := s.store.policy(r.Context(), id, token)
+	send(w, value, err)
+}
+
+func (s *Server) agentReport(w http.ResponseWriter, r *http.Request) {
+	id, token := agentIdentity(r)
+	if len(id) != 24 || len(token) != 43 {
+		send(w, nil, errDenied)
+		return
+	}
+	var body model.Report
+	if read(w, r, &body, 2<<20) {
+		send(w, nil, s.store.report(r.Context(), id, token, body, time.Now()))
+	}
+}

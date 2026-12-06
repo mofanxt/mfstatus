@@ -1,0 +1,11 @@
+.git
+data
+bin
+agent
+.env
+*.db
+*.sqlite
+*.sqlite-*
+deploy/data
+deploy/secrets
+agent.json

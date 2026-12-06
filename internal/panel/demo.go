@@ -1,0 +1,152 @@
+package panel
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"time"
+
+	"github.com/mofanxt/mfstatus/internal/model"
+)
+
+func (s *store) seedDemo(ctx context.Context, now time.Time) error {
+	var existing int
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM nodes").Scan(&existing); err != nil || existing != 0 {
+		return err
+	}
+	type example struct {
+		name   string
+		group  int
+		due    int
+		cost   int64
+		quota  int64
+		stale  bool
+		period string
+	}
+	examples := []example{
+		{"东京 · 核心节点", 0, 38, 1200, 1_000_000_000_000, false, "monthly"},
+		{"香港 · 边缘节点", 1, 12, 7200, 500_000_000_000, false, "yearly"},
+		{"新加坡 · 中继", 1, 5, 850, 350_000_000_000, false, "monthly"},
+		{"台北 · 出口", 1, 21, 1600, 700_000_000_000, false, "monthly"},
+		{"上海 · 入口", 0, 3, 1500, 200_000_000_000, false, "monthly"},
+		{"广州 · 入口", 0, 64, 22000, 600_000_000_000, false, "yearly"},
+		{"家庭 · 主路由", 2, 0, 0, 0, false, ""},
+		{"家庭 · 分支路由", 2, 0, 0, 0, true, ""},
+	}
+	var groups []int64
+	for _, name := range []string{"云服务器", "海外中继", "家庭节点"} {
+		group, err := s.saveGroup(ctx, 0, name)
+		if err != nil {
+			return err
+		}
+		groups = append(groups, group.ID)
+	}
+	ids := make([]string, 0, len(examples))
+	for _, item := range examples {
+		node := model.NodeSettings{Name: item.name, GroupID: &groups[item.group], Enabled: true, QuotaBytes: item.quota, BillingPeriod: item.period}
+		if len(ids)%4 == 1 {
+			node.CPUMode = model.CPUModeAverage
+		}
+		if item.due > 0 {
+			node.DueDate = now.In(s.zone).AddDate(0, 0, item.due).Format(dateLayout)
+			node.Currency, node.CostMinor = "USD", &item.cost
+		}
+		created, err := s.saveNode(ctx, "", node)
+		if err != nil {
+			return err
+		}
+		ids = append(ids, created.ID)
+	}
+	var targets []string
+	for i, name := range []string{"东京 HTTPS", "香港 HTTPS", "新加坡 HTTPS", "台北 HTTPS"} {
+		target, err := s.saveTarget(ctx, "", model.Target{Name: name, Region: []string{"东北亚", "东亚", "东南亚", "东亚"}[i],
+			Host: "example.net", Port: 443, Enabled: true, NodeIDs: ids[:6]})
+		if err != nil {
+			return err
+		}
+		targets = append(targets, target)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for j, node := range ids {
+		last := now.Add(-time.Duration(8+j*2) * time.Second)
+		if examples[j].stale {
+			last = last.Add(-13 * time.Minute)
+		}
+		var latest model.Sample
+		for i := 840; i >= 0; i-- {
+			at := last.Add(-time.Duration(i) * 30 * time.Second)
+			u := float64(i)
+			cpu := 10 + float64(j)*2.2 + 5*math.Sin(u*0.21) + 2*math.Cos(u*0.65)
+			wave := math.Exp(-math.Pow((u-64)/10, 2))*18 + math.Exp(-math.Pow((u-16)/4, 2))*14
+			cpu += wave
+			peak := min(100, cpu+5+1.3*math.Abs(math.Sin(u))+math.Exp(-math.Pow((u-63)/4, 2))*26)
+			mem := 27 + float64(j)*4 + math.Sin(u*0.07)*3
+			rx := 520000 + 420000*math.Pow(math.Sin(u*0.31), 4) + wave*75000 + float64(j)*90000
+			txRate := rx * (0.22 + 0.09*math.Cos(u*0.4))
+			load, temp := cpu/23, 38+float64(j)*1.5+cpu/15
+			readRate, writeRate := rx*0.48, rx*0.25
+			connected := 49 + int(cpu)*3 + j*9
+			est := connected / 3
+			latest = model.Sample{AtMS: at.UnixMilli(), CPUAvg: &cpu, CPUPeak: &peak, CPUCoveredMS: 30000,
+				Mem: &mem, RxBPS: &rx, TxBPS: &txRate, RxBytes: int64(30 * rx), TxBytes: int64(30 * txRate),
+				Load1: &load, TCP: &connected, TCPEstablished: &est, DiskReadBPS: &readRate, DiskWriteBPS: &writeRate, TempC: &temp}
+			if j%4 == 1 {
+				latest.CPUPeak = nil
+			} else {
+				latest.CPUAvg = nil
+			}
+			if _, err := saveSample(ctx, tx, node, latest, s.zone); err != nil {
+				return err
+			}
+		}
+		memTotal, uptime := int64(4<<30), int64(9*86400+j*5139)
+		latest.MemTotal, latest.Uptime = &memTotal, &uptime
+		latest.Volumes = []model.Volume{{Mount: "/", Device: "/dev/vda1", FS: "ext4",
+			Total: 64 << 30, Used: int64(17+j*2) << 30, Available: int64(43-j*2) << 30}}
+		latest.Interfaces = []model.Interface{{Name: "eth0", RxCounter: 13 << 30, TxCounter: 5 << 30, Selected: true}}
+		host := model.HostInfo{Hostname: "demo-linux", System: "Linux", Kernel: "6.12", Arch: "amd64", Cores: 4, Version: "demo"}
+		hostJSON, err := json.Marshal(host)
+		if err != nil {
+			return err
+		}
+		sampleJSON, err := json.Marshal(latest)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET last_seen_ms=?,newest_ms=?,host=?,latest=?,applied_version=config_version WHERE id=?`,
+			last.UnixMilli(), last.UnixMilli(), string(hostJSON), string(sampleJSON), node); err != nil {
+			return err
+		}
+		if examples[j].quota > 0 {
+			date := now.In(s.zone).Format(dateLayout)
+			rx := examples[j].quota * int64(22+j*7) / 100
+			if _, err := tx.ExecContext(ctx, `INSERT INTO daily_traffic(node_id,day,rx_bytes,tx_bytes) VALUES(?,?,?,?)
+			ON CONFLICT(node_id,day) DO UPDATE SET rx_bytes=rx_bytes+excluded.rx_bytes,tx_bytes=tx_bytes+excluded.tx_bytes`,
+				node, date, rx, rx/3); err != nil {
+				return err
+			}
+		}
+	}
+	for i, target := range targets {
+		for j, node := range ids[:6] {
+			for step := 105; step >= 0; step-- {
+				at := now.Add(-time.Duration(step+1) * time.Minute)
+				rtt := 12 + float64(i*8+j*6) + 4*math.Sin(float64(step)/3) + 15*math.Exp(-math.Pow((float64(step)-40)/8, 2))
+				ok := 3
+				if (step+i*9+j)%53 == 1 {
+					ok = 2
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO probes(target_id,node_id,revision,at_ms,sent,ok,mean_ms,min_ms,max_ms,jitter_ms)
+				  VALUES(?,?,1,?,3,?,?,?,?,?)`, target, node, at.UnixMilli(), ok, rtt, rtt-2.1, rtt+2.4, 2.2); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return tx.Commit()
+}
