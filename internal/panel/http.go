@@ -138,6 +138,15 @@ func (s *Server) routes() http.Handler {
 			http.NotFound(w, r)
 		}
 	})
+	m.HandleFunc("GET /assets/flags/{flag}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("flag")
+		if len(name) != 6 || name[2:] != ".svg" || name[0] < 'a' || name[0] > 'z' || name[1] < 'a' || name[1] > 'z' {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		http.ServeFileFS(w, r, static, "flags/"+name)
+	})
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	m.HandleFunc("GET /api/session", s.session)
 	m.HandleFunc("POST /api/session", s.login)

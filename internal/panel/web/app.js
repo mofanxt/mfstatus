@@ -7,7 +7,7 @@ const topbar = document.querySelector("#topbar");
 const modal = document.querySelector("#modal");
 const state = {
   nodes: [], groups: [], now_ms: 0, timezone: "Asia/Taipei", hours: 1, probeHours: 1,
-  group: "", search: "", selected: new Set(), focus: "", probeSource: "",
+  group: "", search: "", selected: new Set(), focus: "", probeSource: "", targetSearch: "", targetRegion: "", targetState: "",
 };
 const percent = n => Number.isFinite(n) ? n.toFixed(n === 0 || n === 100 ? 0 : 1) + "%" : "—";
 const fixed = (n, suffix = "") => Number.isFinite(n) ? n.toFixed(1).replace(/\.0$/, "") + suffix : "—";
@@ -488,12 +488,26 @@ async function network(id) {
     const [targets, latest] = await Promise.all([api("/api/targets"), api("/api/probes/latest")]);
     if (!content.isConnected) return;
     if (!id && targets.length) {
-      const rows=targets.map(t=>{const round=latest.filter(p=>p.target_id===t.id && Date.now()-p.at_ms<=Math.max(180,t.interval_seconds*3+60)*1000);
+      const records=targets.map(t=>{
+        const round=latest.filter(p=>p.target_id===t.id && Date.now()-p.at_ms<=Math.max(180,t.interval_seconds*3+60)*1000);
         const sent=round.reduce((s,p)=>s+p.sent,0),ok=round.reduce((s,p)=>s+p.ok,0);
         const mean=ok?round.reduce((s,p)=>s+(p.mean_ms||0)*p.ok,0)/ok:null;
-        return h("tr",{},cell(h("a",{href:"#network/"+t.id},t.name)),cell(t.host+":"+t.port),cell(t.region),cell("TCPing"),cell((t.node_ids?.length||0)+" 节点"),
-         cell(t.enabled?(sent?(ok===sent?"正常":ok?"部分失败":"失败"):"待采样"):"停用"),cell(fixed(mean," ms")),cell(sent?percent(100*ok/sent):"—"),cell(h("div",{class:"actions"},btn("编辑",()=>targetForm(t),"small"),h("a",{href:"#network/"+t.id,class:"button small"},"查看"))));
-      });content.replaceChildren(h("section",{class:"panel"},panelHeader("监控目标列表",h("span",{class:"tag"},targets.length+" 个目标")),table(["名称","地址","分组","类型","节点","状态","响应时间","成功率","操作"],rows)));return;
+        const status=t.enabled?(sent?(ok===sent?"正常":ok?"部分失败":"失败"):"待采样"):"停用";
+        return {t,status,row:h("tr",{},cell(h("a",{href:"#network/"+t.id},t.name)),cell(t.host+":"+t.port),cell(t.region),cell("TCPing"),cell((t.node_ids?.length||0)+" 节点"),
+          cell(status),cell(fixed(mean," ms")),cell(sent?percent(100*ok/sent):"—"),cell(h("div",{class:"actions"},btn("编辑",()=>targetForm(t),"small"),h("a",{href:"#network/"+t.id,class:"button small"},"查看"))))};
+      });
+      const grid=h("div"),counter=h("span",{class:"tag"});
+      const draw=()=>{
+        const q=state.targetSearch.trim().toLowerCase();
+        const visible=records.filter(({t,status})=>(!q||(t.name+" "+t.host+":"+t.port).toLowerCase().includes(q))&&(!state.targetRegion||state.targetRegion===t.region)&&(!state.targetState||state.targetState===status));
+        counter.textContent=visible.length+" / "+targets.length+" 个目标";
+        grid.replaceChildren(table(["名称","地址","分组","类型","节点","状态","响应时间","成功率","操作"],visible.map(v=>v.row)));
+        if(!visible.length)grid.append(h("p",{class:"empty"},"没有符合筛选条件的目标"));
+      };
+      const filter=(label,options,key)=>h("select",{"aria-label":label,onchange:e=>{state[key]=e.target.value;draw()}},["",...options].map(v=>h("option",{value:v,selected:v===state[key]},v||label)));
+      const bar=h("div",{class:"target-filter"},h("input",{type:"search",value:state.targetSearch,"aria-label":"搜索目标",placeholder:"搜索目标名称或地址…",oninput:e=>{state.targetSearch=e.target.value;draw()}}),
+        filter("全部分组",[...new Set(targets.map(t=>t.region))].filter(Boolean),"targetRegion"),filter("全部状态",["正常","部分失败","失败","待采样","停用"],"targetState"));
+      content.replaceChildren(h("section",{class:"panel"},panelHeader("监控目标列表",counter),bar,grid));draw();return;
     }
     const chosen = targets.find(t => t.id === id) || targets[0];
     if (!chosen) {

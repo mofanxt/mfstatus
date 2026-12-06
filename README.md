@@ -44,7 +44,7 @@ MFSTATUS_PROXY_NETWORK=my-proxy docker compose -f deploy/compose.https.yaml up -
 | TCPing | 按目标选来源、域名或 IP、端口、地址族、轮次周期、尝试次数、尝试间隔及超时。自动地址族优先 IPv4。失败率按 TCP 连接尝试统计。 |
 | 网速接口 | 可指定接口列表。留空或指定接口均不存在时，根据活动默认路由选择网卡。 |
 
-峰值和平均值分开存储。长时间范围对峰值取最大值，对平均值按有效覆盖时长加权。磁盘使用率按去重后的数据文件系统汇总，排除启动分区及保留块。磁盘读写速率按设备列表合计，分区与父设备可能反映同一次 I/O。调度延迟或计数器回退会降低有效采样覆盖。Agent 短时断连可补传最近 24 次资源采样和 128 次 TCPing。
+峰值和平均值分开存储。长时间范围对峰值取最大值，对平均值按有效覆盖时长加权。磁盘使用率按去重后的数据文件系统汇总，排除启动分区及保留块。磁盘读写速率按设备列表合计，分区与父设备可能反映同一次 I/O。温度优先取 CPU 封装，其次取核心，没有 CPU 传感器时显示可用设备的最高实测温度。调度延迟或计数器回退会降低有效采样覆盖。Agent 短时断连可补传最近 24 次资源采样和 128 次 TCPing。
 
 ## 国家与地区
 
@@ -58,3 +58,5 @@ go vet ./...
 (cd agent && cargo test --locked)
 MFSTATUS_ADMIN_PASSWORD='local-demo-only-password' go run ./cmd/mfstatus -dev-http -demo -db data/demo.sqlite
 ```
+
+前台与后台内置 [flag-icons 7.3.2](https://github.com/lipis/flag-icons/tree/v7.3.2) 的地区旗帜，适用 [MIT 许可证](internal/panel/web/flags/LICENSE)。浏览器使用同源资源。

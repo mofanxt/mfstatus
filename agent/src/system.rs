@@ -5,7 +5,7 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::mem::MaybeUninit;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub fn host() -> Host {
@@ -357,11 +357,18 @@ fn volumes() -> Vec<Volume> {
 }
 
 fn temperature() -> Option<f64> {
-    fn paths(dir: &str, prefix: &'static str) -> impl Iterator<Item = PathBuf> + use<> {
+    temperature_in(
+        Path::new("/sys/class/hwmon"),
+        Path::new("/sys/class/thermal"),
+    )
+}
+
+fn temperature_in(hwmon: &Path, thermal: &Path) -> Option<f64> {
+    fn paths(dir: &Path, prefix: &'static str) -> impl Iterator<Item = PathBuf> + use<> {
         fs::read_dir(dir)
             .into_iter()
             .flatten()
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter_map(move |e| {
                 e.file_name()
                     .to_str()?
@@ -369,18 +376,92 @@ fn temperature() -> Option<f64> {
                     .then(|| e.path())
             })
     }
-    let thermal = paths("/sys/class/thermal", "thermal_zone").map(|p| p.join("temp"));
-    let hwmon = paths("/sys/class/hwmon", "hwmon")
-        .take(16)
-        .flat_map(|p| paths(&p.to_string_lossy(), "temp"))
-        .filter(|path| path.to_string_lossy().ends_with("_input"));
-    thermal
-        .chain(hwmon)
-        .take(64)
-        .filter_map(|p| fs::read_to_string(p).ok()?.trim().parse::<i32>().ok())
-        .filter(|v| (-40000..=150000).contains(v))
-        .max()
-        .map(|v| f64::from(v) / 1000.0)
+    let label = |path: PathBuf| {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    };
+    let mut best = None;
+    let mut consider = |rank: u8, path: &Path| {
+        if let Some(v) = fs::read_to_string(path)
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .filter(|v| (-40000..=150000).contains(v))
+        {
+            best = best.max(Some((rank, v)));
+        }
+    };
+    // CPU 封装与硬盘、主板不是同一测量对象。优先选封装，然后选 CPU 核心。
+    for dev in paths(hwmon, "hwmon").take(32) {
+        let chip = label(dev.join("name"));
+        for input in paths(&dev, "temp").take(128) {
+            let Some(base) = input
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix("_input"))
+            else {
+                continue;
+            };
+            let sensor = label(dev.join(format!("{base}_label")));
+            let rank = if sensor.starts_with("package id") || sensor == "tdie" {
+                5
+            } else if sensor == "tctl" {
+                4
+            } else if chip == "coretemp"
+                || chip == "k10temp"
+                || sensor.starts_with("core ")
+                || sensor == "cpu"
+            {
+                3
+            } else {
+                1
+            };
+            consider(rank, &input);
+        }
+    }
+    for zone in paths(thermal, "thermal_zone").take(64) {
+        let sensor = label(zone.join("type"));
+        let rank = if sensor == "x86_pkg_temp" {
+            4
+        } else if sensor.contains("cpu") {
+            3
+        } else {
+            1
+        };
+        consider(rank, &zone.join("temp"));
+    }
+    best.map(|(_, v)| f64::from(v) / 1000.0)
+}
+
+#[cfg(test)]
+mod temperature_tests {
+    use super::*;
+    #[test]
+    fn prefers_cpu_package_over_disk_and_ignores_thresholds() {
+        let root = std::env::temp_dir().join(format!("mfstatus-thermal-{}", std::process::id()));
+        let hw = root.join("hwmon");
+        let thermal = root.join("thermal");
+        let cpu = hw.join("hwmon0");
+        let disk = hw.join("hwmon1");
+        fs::create_dir_all(&cpu).unwrap();
+        fs::create_dir_all(&disk).unwrap();
+        fs::write(cpu.join("name"), "coretemp").unwrap();
+        fs::write(cpu.join("temp1_input"), "42000").unwrap();
+        fs::write(cpu.join("temp1_label"), "Package id 0").unwrap();
+        fs::write(cpu.join("temp2_input"), "45000").unwrap();
+        fs::write(cpu.join("temp2_label"), "Core 0").unwrap();
+        fs::write(cpu.join("temp1_crit"), "105000").unwrap();
+        fs::write(disk.join("name"), "nvme").unwrap();
+        fs::write(disk.join("temp1_input"), "60000").unwrap();
+        assert_eq!(temperature_in(&hw, &thermal), Some(42.0));
+        fs::remove_file(cpu.join("temp1_input")).unwrap();
+        assert_eq!(temperature_in(&hw, &thermal), Some(45.0));
+        fs::remove_dir_all(&cpu).unwrap();
+        assert_eq!(temperature_in(&hw, &thermal), Some(60.0));
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(temperature_in(&hw, &thermal), None);
+    }
 }
 
 pub fn location_network() -> Option<String> {

@@ -28,6 +28,17 @@ func TestControlAndAgentLifecycle(t *testing.T) {
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar, Timeout: 5 * time.Second}
 
+	// 不登录也能加载地区图标，只接受小写的两位地区代码。
+	for name, want := range map[string]int{"cn.svg": 200, "hk.svg": 200, "tw.svg": 200, "jp.svg": 200, "zz.svg": 404, "LICENSE": 404, "cn.js": 404} {
+		resp, err := client.Get(server.URL + "/assets/flags/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want || (want == 200 && !strings.HasPrefix(resp.Header.Get("Content-Type"), "image/svg+xml")) {
+			t.Fatalf("地区图标 %s 状态 %d 类型 %s", name, resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
+	}
 	var node addNode
 	call := func(method, path string, body, output any, status int, agent bool, origin string) {
 		t.Helper()
