@@ -15,6 +15,8 @@ RUN mkdir -p /out/data && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go bui
 FROM scratch
 COPY --from=build /out/mfstatus /mfstatus
 COPY --chown=10001:10001 --from=build /out/data /data
+# 根文件系统只读时，大范围统计的 SQLite 排序文件写入私有数据卷。
+ENV SQLITE_TMPDIR=/data
 USER 10001:10001
 VOLUME ["/data"]
 EXPOSE 8080

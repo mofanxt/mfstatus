@@ -40,18 +40,26 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) submitLogin(w http.ResponseWriter, r *http.Request) {
+	jsonReply := r.Header.Get("Accept") == "application/json"
+	fail := func(status int, next, message string) {
+		if jsonReply {
+			sendStatus(w, status, map[string]string{"error": message})
+			return
+		}
+		renderLogin(w, status, next, message)
+	}
 	if !s.sameOrigin(r) {
-		renderLogin(w, http.StatusForbidden, "/", "请从本站登录页面提交。")
+		fail(http.StatusForbidden, "/", "请从本站登录页面提交。")
 		return
 	}
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/x-www-form-urlencoded" {
-		renderLogin(w, http.StatusUnsupportedMediaType, "/", "登录表单格式不正确。")
+		fail(http.StatusUnsupportedMediaType, "/", "登录表单格式不正确。")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
-		renderLogin(w, http.StatusBadRequest, "/", "无法读取登录表单。")
+		fail(http.StatusBadRequest, "/", "无法读取登录表单。")
 		return
 	}
 	next := loginReturn(r.PostForm.Get("next"))
@@ -61,10 +69,14 @@ func (s *Server) submitLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	switch status := s.startSession(w, r, password); status {
 	case http.StatusOK:
+		if jsonReply {
+			sendStatus(w, status, map[string]string{"next": next})
+			return
+		}
 		http.Redirect(w, r, next, http.StatusSeeOther)
 	case http.StatusTooManyRequests:
-		renderLogin(w, status, next, "登录尝试过多，请稍后再试。")
+		fail(status, next, "登录尝试过多，请稍后再试。")
 	default:
-		renderLogin(w, status, next, "账号或密码不正确，请重新输入。")
+		fail(status, next, "账号或密码不正确，请重新输入。")
 	}
 }

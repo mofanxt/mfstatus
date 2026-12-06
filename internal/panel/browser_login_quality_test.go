@@ -75,6 +75,34 @@ func TestNativeLoginAndReturn(t *testing.T) {
 	}
 }
 
+func TestExplicitBrowserPasswordSave(t *testing.T) {
+	const password = "synthetic save fixture"
+	app, err := New(Options{Database: ":memory:", Password: password, Zone: time.UTC, MetricDays: 31, ProbeDays: 14})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	for _, c := range []struct {
+		user, password, next string
+		status               int
+		want                 string
+	}{
+		{"unknown", password, "/", 401, "error"}, {"admin", "wrong password", "/", 401, "error"},
+		{"admin", password, "https://wrong.example", 200, `"next":"/"`},
+		{"admin", password, "/#network", 200, `"next":"/#network"`},
+	} {
+		req := httptest.NewRequest("POST", "https://monitor.example/login", strings.NewReader(url.Values{"username": {c.user}, "password": {c.password}, "next": {c.next}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "https://monitor.example")
+		req.Header.Set("Accept", "application/json")
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		if w.Code != c.status || !strings.Contains(w.Body.String(), c.want) || strings.Contains(w.Body.String(), password) || (c.status == 200) != (len(w.Result().Cookies()) == 1) {
+			t.Fatal("浏览器保存请求的认证、返回地址或会话错误")
+		}
+	}
+}
+
 func TestQualitySummaryWindowsAndVisibility(t *testing.T) {
 	app, err := New(Options{Database: filepath.Join(t.TempDir(), "quality.sqlite"), Password: "synthetic monitor password", Zone: time.UTC, MetricDays: 31, ProbeDays: 14})
 	if err != nil {
