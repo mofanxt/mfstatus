@@ -1,6 +1,7 @@
 import {h} from "./forms.js";
 
-const colors = {blue: "#77a9ff", teal: "#56dabc", violet: "#b6a1ff", amber: "#ffbe75", red: "#ff8793"};
+const accents = {blue:"#438bfa",teal:"#36cf99",violet:"#ac8bea",amber:"#edb164",red:"#ee7272",cyan:"#51b8da",lime:"#9dbd5d",pink:"#e18bbe",orange:"#e99c66",slate:"#90a0b8"};
+const lightAccents = {blue:"#2764c3",teal:"#098060",violet:"#7953b0",amber:"#966019",red:"#b53a4e",cyan:"#187d99",lime:"#5c781b",pink:"#a74282",orange:"#a45725",slate:"#506780"};
 const monitors = new Set();
 
 export function clearCharts() {
@@ -11,9 +12,18 @@ export function clearCharts() {
 export function plot(root, data, series, options = {}) {
   const canvas = h("canvas", {role: "img", "aria-label": options.label || "监控历史曲线"});
   const tip = h("div", {class: "chart-tip", hidden: true});
+  const colors = document.documentElement.dataset.theme === "light" ? lightAccents : accents;
+  const style = getComputedStyle(root);
+  const axis = style.getPropertyValue("--chart-axis").trim() || "#969696";
+  const grid = style.getPropertyValue("--chart-grid").trim() || "#292929";
+  if (root.previousElementSibling?.classList.contains("chart-legend")) root.previousElementSibling.remove();
   root.replaceChildren(canvas, tip);
   const ctx = canvas.getContext("2d");
   const points = data.points || [];
+  const numbers = points.flatMap(p => series.map(item => p[item.key]).filter(Number.isFinite));
+  root.dataset.samples = String(points.filter(p => series.some(item => Number.isFinite(p[item.key]))).length);
+  canvas.dataset.series = series.map(s => s.key).join(",");
+  if (!numbers.length) root.append(h("p", {class:"chart-empty",role:"status"}, options.empty || "所选时段暂无采样"));
   const value = options.format || (n => String(Math.round(n * 10) / 10));
   const times = new Intl.DateTimeFormat("zh-CN", {timeZone: options.timezone,
     ...(data.to_ms - data.from_ms > 28 * 3600000 ? {month: "numeric", day: "numeric"} : {hour: "2-digit", minute: "2-digit"})});
@@ -21,6 +31,7 @@ export function plot(root, data, series, options = {}) {
     hour: "2-digit", minute: "2-digit", second: "2-digit"});
   const legend = h("ul", {class: "chart-legend"}, series.map(item =>
     h("li", {}, h("span", {class: "swatch " + item.color, "aria-hidden": true}), item.label)));
+  series.forEach((item,i) => {legend.children[i].firstChild.style.backgroundColor = colors[item.color]});
   root.before(legend);
   let cursor = null;
   function draw() {
@@ -38,7 +49,6 @@ export function plot(root, data, series, options = {}) {
     const bottom = height - 27;
     const range = Math.max(1000, data.to_ms - data.from_ms);
     const x = t => left + ((t - data.from_ms) / range) * (right - left);
-    const numbers = points.flatMap(p => series.map(item => p[item.key]).filter(Number.isFinite));
     let upper = options.max ?? Math.max(1, ...numbers);
     const lower = options.min ?? Math.min(0, ...numbers);
     if (!options.max) {
@@ -47,8 +57,8 @@ export function plot(root, data, series, options = {}) {
     }
     const y = n => bottom - ((n - lower) / Math.max(1, upper - lower)) * (bottom - top);
     ctx.font = "10px ui-monospace, monospace";
-    ctx.fillStyle = "#969696";
-    ctx.strokeStyle = "#292929";
+    ctx.fillStyle = axis;
+    ctx.strokeStyle = grid;
     ctx.lineWidth = 1;
     ctx.textBaseline = "middle";
     ctx.textAlign = "right";
@@ -68,8 +78,7 @@ export function plot(root, data, series, options = {}) {
       ctx.fillText(times.format(t), x(t), bottom + 15);
     }
     if (!numbers.length) {
-      ctx.font = "13px system-ui";
-      ctx.fillText("当前范围暂无采样", (left + right) / 2, (top + bottom) / 2);
+      tip.hidden = true;
       return;
     }
     ctx.save();

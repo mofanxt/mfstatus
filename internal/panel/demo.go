@@ -30,7 +30,7 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 	}
 	ids := make([]string, 0, len(examples))
 	for _, item := range examples {
-		node := model.NodeSettings{Name: item.name, GroupID: &groups[item.group], Enabled: true}
+		node := model.NodeSettings{Name: item.name, GroupID: &groups[item.group], Enabled: true, CountryOverride: []string{"JP", "HK", "SG", "TW", "CN", "CN", "TW", "TW"}[len(ids)]}
 		if len(ids)%4 == 1 {
 			node.CPUMode = model.CPUModeAverage
 		}
@@ -43,7 +43,7 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 	var targets []string
 	for i, name := range []string{"东京 HTTPS", "香港 HTTPS", "新加坡 HTTPS", "台北 HTTPS"} {
 		target, err := s.saveTarget(ctx, "", model.Target{Name: name, Region: []string{"东北亚", "东亚", "东南亚", "东亚"}[i],
-			Host: "example.net", Port: 443, Enabled: true, Attempts: 3, NodeIDs: ids[:6]})
+			Host: "example.net", Port: 443, Enabled: true, Attempts: 3, Operator: []string{"电信", "联通", "移动", "其他"}[i], NodeIDs: ids[:6]})
 		if err != nil {
 			return err
 		}
@@ -78,6 +78,10 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 			latest = model.Sample{AtMS: at.UnixMilli(), CPUAvg: &cpu, CPUPeak: &peak, CPUCoveredMS: 30000,
 				Mem: &mem, RxBPS: &rx, TxBPS: &txRate, RxBytes: int64(30 * rx), TxBytes: int64(30 * txRate),
 				Load1: &load, TCP: &connected, TCPEstablished: &est, DiskReadBPS: &readRate, DiskWriteBPS: &writeRate, TempC: &temp}
+			latest.Volumes = []model.Volume{{Mount: "/", Device: "/dev/vda1", FS: "ext4", Total: 64 << 30, Used: int64(17+j*2) << 30, Available: int64(43-j*2) << 30}}
+			if j == 0 {
+				latest.TempC = nil
+			}
 			if j%4 == 1 {
 				latest.CPUPeak = nil
 			} else {
@@ -92,7 +96,7 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 		latest.Volumes = []model.Volume{{Mount: "/", Device: "/dev/vda1", FS: "ext4",
 			Total: 64 << 30, Used: int64(17+j*2) << 30, Available: int64(43-j*2) << 30}}
 		latest.Interfaces = []model.Interface{{Name: "eth0", RxCounter: 13 << 30, TxCounter: 5 << 30, Selected: true}}
-		host := model.HostInfo{Hostname: "demo-linux", System: "Linux", Kernel: "6.12", Arch: "amd64", Cores: 4, Version: "demo"}
+		host := model.HostInfo{Hostname: "demo-linux", System: "Linux", Kernel: "6.12", Arch: "amd64", Cores: 4, Version: "demo", ReportFamily: "IPv4"}
 		hostJSON, err := json.Marshal(host)
 		if err != nil {
 			return err

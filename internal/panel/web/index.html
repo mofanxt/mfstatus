@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="dark light">
   <meta name="description" content="mfstatus 节点与网络监控">
   <link rel="stylesheet" href="/assets/style.css">
+  <link rel="stylesheet" href="/assets/front.css">
+  <script type="module" src="/assets/theme.js"></script>
   <link rel="icon" type="image/png" href="/assets/favicon.png">
   <title>mfstatus</title>
   <script type="module" src="/assets/app.js"></script>
@@ -15,14 +17,16 @@
     <a class="wordmark" href="/admin#overview"><span class="logo">m</span>mfstatus</a>
     <nav aria-label="后台导航">
       <span class="side-label">监控管理</span>
-      <a data-page="overview" href="#overview"><i>◫</i>监控总览</a>
-      <a data-page="nodes" href="#nodes"><i>▤</i>服务器列表</a>
+      <a data-page="overview" href="#overview"><i data-ic="gauge"></i>监控总览</a>
+      <a data-page="nodes" href="#nodes"><i data-ic="server"></i>服务器列表</a>
+      <a data-page="groups" href="#groups"><i data-ic="group"></i>分组管理</a>
       <span class="side-label">网络监控</span>
-      <a data-page="network" href="#network"><i>⌁</i>监控目标</a>
+      <a data-page="network" href="#network"><i data-ic="pulse"></i>监控目标</a>
+      <a data-page="sources" href="#sources"><i data-ic="net"></i>探测节点</a>
     </nav>
   </aside>
   <header class="admin-bar"><div><span class="muted">监控管理</span> <span aria-hidden="true">›</span> <strong id="crumb">监控总览</strong></div>
-    <div class="actions"><a href="/" class="button subtle">⌂ 返回前台</a><button id="refresh" class="subtle">刷新</button><button id="logout" class="subtle">退出</button></div></header>
+    <div class="actions"><span data-theme-picker></span><a href="/" class="button subtle">⌂ 返回前台</a><button id="refresh" class="subtle">刷新</button><button id="logout" class="subtle">退出</button></div></header>
   <main id="main" class="shell">
     <p class="loading" role="status">连接 mfstatus…</p>
   </main>

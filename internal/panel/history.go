@@ -51,7 +51,7 @@ func (s *store) history(ctx context.Context, id string, hours int, now time.Time
 	rows, err := s.db.QueryContext(ctx, `SELECT (at_ms / ?)*? AS bucket,
 	  sum(cpu_avg*cpu_covered_ms)/nullif(sum(CASE WHEN cpu_avg IS NOT NULL THEN cpu_covered_ms ELSE 0 END),0), max(cpu_peak), sum(cpu_covered_ms),
 	  avg(mem),avg(swap),avg(load1),avg(load5),avg(load15),avg(rx_bps),avg(tx_bps),avg(disk_read_bps),avg(disk_write_bps),
-	  avg(tcp),avg(tcp_established),max(temp_c)
+	  avg(tcp),avg(tcp_established),max(temp_c),avg(disk_percent),avg(root_percent)
 	  FROM samples WHERE node_id=? AND at_ms>=? AND at_ms<=? GROUP BY bucket ORDER BY bucket`, step, step, id, data.FromMS, data.ToMS)
 	if err != nil {
 		return data, err
@@ -61,7 +61,7 @@ func (s *store) history(ctx context.Context, id string, hours int, now time.Time
 		var p model.Sample
 		var tcp, ready *float64
 		if err := rows.Scan(&p.AtMS, &p.CPUAvg, &p.CPUPeak, &p.CPUCoveredMS, &p.Mem, &p.Swap, &p.Load1, &p.Load5, &p.Load15,
-			&p.RxBPS, &p.TxBPS, &p.DiskReadBPS, &p.DiskWriteBPS, &tcp, &ready, &p.TempC); err != nil {
+			&p.RxBPS, &p.TxBPS, &p.DiskReadBPS, &p.DiskWriteBPS, &tcp, &ready, &p.TempC, &p.DiskPercent, &p.RootPercent); err != nil {
 			return data, err
 		}
 		if tcp != nil {

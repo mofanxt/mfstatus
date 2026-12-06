@@ -4,7 +4,9 @@
 
 ## 控制台
 
-- `/` 是只读前台，可按国家、分组、CPU、内存或网速查看节点。节点详情有资源曲线，网络质量页面提供各来源到目标的延迟、抖动和失败率。
+- `/` 是只读前台。可按国家、分组和在线状态筛选，在卡片或列表中按名称、运行时间、延迟、丢包率和资源用量排序。卡片提供综合及三网视图，最近 24 个小时按小时展示延迟和丢包，空白时段表示没有观测。
+- 节点详情默认同时显示 CPU、内存与 Swap、硬盘使用率、网络带宽、硬盘读写、负载、TCP 连接和传感器温度八组曲线。它们共用一次历史请求和时间范围。没有传感器的主机保留空态。登录后可展开硬盘挂载点和网络设备。
+- 网络质量可按节点查看各条线路，或选择同一目标横向比较各来源的延迟和连接失败率。综合延迟按成功连接数加权，失败率按尝试次数计算。三网分类可由目标名识别，也可在后台指定。
 - `/admin` 是管理后台，可添加节点、签发安装授权、修改采集策略和配置 TCPing。新节点默认私有，管理员登录后能在前台看到全部节点。未登录访客只能看到明确公开且启用的节点及其监控历史。
 - 资源包括 CPU、内存、Swap、平均负载、文件系统使用率、磁盘读写、实时收发速率、TCP 连接和传感器温度。服务不处理流量账单或续费。
 
@@ -24,7 +26,7 @@ MFSTATUS_PROXY_NETWORK=my-proxy docker compose -f deploy/compose.https.yaml up -
 
 在现有 HTTPS 反向代理上将域名转到 `http://mfstatus:8080`，保留 Host 和 Agent 的 Authorization、X-MF-Node 请求头。`deploy/compose.yaml` 提供 SSH 隧道下的回环 HTTP 测试。对外的一键安装需要有效 HTTPS 证书。
 
-默认保留资源曲线 31 天、TCPing 历史 14 天，可通过 `-metric-days` 和 `-probe-days` 调整。升级前使用 SQLite 在线备份或停应用后备份整个数据目录。0.2 迁移会删除旧版本的配额、流量校准和付款表，保留节点、密钥及监控历史。
+默认保留资源曲线 31 天、TCPing 历史 14 天，可通过 `-metric-days` 和 `-probe-days` 调整。升级前使用 SQLite 在线备份或停应用后备份整个数据目录。0.2 迁移会删除旧版本的配额、流量校准和付款表，保留节点、密钥及监控历史。数据库版本 3 从升级后的真实卷采样记录全部硬盘及主分区使用率，版本 2 中没有保存的历史容量点保持空值。
 
 ## 一键接入
 
@@ -58,5 +60,14 @@ go vet ./...
 (cd agent && cargo test --locked)
 MFSTATUS_ADMIN_PASSWORD='local-demo-only-password' go run ./cmd/mfstatus -dev-http -demo -db data/demo.sqlite
 ```
+
+浏览器验收脚本位于 `tests/ui`。运行下面的命令可以核对首页每张卡片的读数、默认展开的八组图、网络质量、管理各页、会话和手机布局。可用 `CHROME_PATH` 指定已安装的浏览器。若同时设置 `MFSTATUS_SCREENSHOTS`，截图写入指定的本地私有目录。
+
+```sh
+(cd tests/ui && npm ci && npx playwright install chromium)
+MFSTATUS_URL=https://panel.example.org MFSTATUS_PASSWORD_FILE=/path/to/admin-password node tests/ui/smoke.mjs
+```
+
+`tests/ui/demo-actions.mjs` 只对独立的本机 HTTPS 演示库执行管理写操作。它会创建并删除临时分组、节点和探测目标，核对一键授权、批量策略、公开范围和密钥轮换。正式面板使用上面的只读验收。
 
 前台与后台内置 [flag-icons 7.3.2](https://github.com/lipis/flag-icons/tree/v7.3.2) 的地区旗帜，适用 [MIT 许可证](internal/panel/web/flags/LICENSE)。浏览器使用同源资源。

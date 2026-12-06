@@ -15,6 +15,12 @@ import (
 var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 func normalizeTarget(t *model.Target) error {
+	switch t.Operator {
+	case "", "电信", "联通", "移动", "其他":
+	default:
+		return invalid("运营商不在可选范围内")
+	}
+
 	t.Name, t.Region, t.Host = strings.TrimSpace(t.Name), strings.TrimSpace(t.Region), strings.TrimSpace(t.Host)
 	if !cleanName(t.Name) || (t.Region != "" && !cleanName(t.Region)) {
 		return invalid("目标名称或分组无效")

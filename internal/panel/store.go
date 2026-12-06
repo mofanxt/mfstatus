@@ -29,6 +29,7 @@ func invalid(message string) error {
 }
 
 type store struct {
+	trends     probeTrendCache
 	countries  *countryDB
 	db         *sql.DB
 	zone       *time.Location
@@ -68,12 +69,24 @@ func openStore(path string, zone *time.Location, metricDays, probeDays int) (*st
 		db.Close()
 		return nil, err
 	}
+	var upgrade string
 	switch version {
 	case 0:
+		upgrade = schema
+	case 1:
+		upgrade = migrationV2 + migrationV3
+	case 2:
+		upgrade = migrationV3
+	case 3:
+	default:
+		db.Close()
+		return nil, fmt.Errorf("不能读取数据库版本 %d", version)
+	}
+	if upgrade != "" {
 		tx, err := db.Begin()
 		if err == nil {
 			defer tx.Rollback()
-			if _, err = tx.Exec(schema); err == nil {
+			if _, err = tx.Exec(upgrade); err == nil {
 				err = tx.Commit()
 			}
 		}
@@ -81,22 +94,6 @@ func openStore(path string, zone *time.Location, metricDays, probeDays int) (*st
 			db.Close()
 			return nil, err
 		}
-	case 1:
-		tx, e := db.Begin()
-		if e == nil {
-			defer tx.Rollback()
-			if _, e = tx.Exec(migrationV2); e == nil {
-				e = tx.Commit()
-			}
-		}
-		if e != nil {
-			db.Close()
-			return nil, e
-		}
-	case 2:
-	default:
-		db.Close()
-		return nil, fmt.Errorf("不能读取数据库版本 %d", version)
 	}
 	return &store{db: db, zone: zone, metricDays: metricDays, probeDays: probeDays}, nil
 }
@@ -125,7 +122,7 @@ CREATE TABLE samples (
   cpu_avg REAL, cpu_peak REAL, cpu_covered_ms INTEGER NOT NULL,
   mem REAL, swap REAL, load1 REAL, load5 REAL, load15 REAL,
   rx_bps REAL, tx_bps REAL, disk_read_bps REAL, disk_write_bps REAL,
-  tcp INTEGER, tcp_established INTEGER, temp_c REAL,
+  tcp INTEGER, tcp_established INTEGER, temp_c REAL, disk_percent REAL, root_percent REAL,
   PRIMARY KEY (node_id, at_ms)
 );
 CREATE INDEX samples_time ON samples(at_ms);
@@ -152,7 +149,7 @@ CREATE TABLE probes (
 );
 CREATE INDEX probes_time ON probes(at_ms);
 ` + enrollmentSchema + `
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 `
 const enrollmentSchema = `
 CREATE TABLE enrollments(node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, grant_hash BLOB NOT NULL UNIQUE, expires_ms INTEGER NOT NULL, claimed_hash BLOB);
@@ -163,6 +160,13 @@ DROP TABLE traffic_offsets;
 DROP TABLE daily_traffic;
 UPDATE nodes SET settings=json_remove(settings,'$.due_date','$.cost_minor','$.currency','$.billing_period','$.quota_bytes','$.reset_day','$.direction','$.traffic_warn'),config_version=config_version+1;
 PRAGMA user_version=2;
+`
+
+// 旧版本没有保存各采样时刻的磁盘容量。历史空值保留，不用当前数值回填。
+const migrationV3 = `
+ALTER TABLE samples ADD COLUMN disk_percent REAL;
+ALTER TABLE samples ADD COLUMN root_percent REAL;
+PRAGMA user_version=3;
 `
 
 func identifier() string {

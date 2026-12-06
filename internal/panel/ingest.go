@@ -115,12 +115,13 @@ func validProbe(p model.Probe) bool {
 }
 
 const insertSample = `INSERT INTO samples(
-  node_id,at_ms,cpu_avg,cpu_peak,cpu_covered_ms,mem,swap,load1,load5,load15,rx_bps,tx_bps,disk_read_bps,disk_write_bps,tcp,tcp_established,temp_c)
-  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id,at_ms) DO NOTHING`
+  node_id,at_ms,cpu_avg,cpu_peak,cpu_covered_ms,mem,swap,load1,load5,load15,rx_bps,tx_bps,disk_read_bps,disk_write_bps,tcp,tcp_established,temp_c,disk_percent,root_percent)
+  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id,at_ms) DO NOTHING`
 
 func saveSample(ctx context.Context, tx *sql.Tx, node string, s model.Sample) (bool, error) {
+	disk := summarizeVolumes(s.Volumes)
 	result, err := tx.ExecContext(ctx, insertSample, node, s.AtMS, s.CPUAvg, s.CPUPeak, s.CPUCoveredMS, s.Mem, s.Swap,
-		s.Load1, s.Load5, s.Load15, s.RxBPS, s.TxBPS, s.DiskReadBPS, s.DiskWriteBPS, s.TCP, s.TCPEstablished, s.TempC)
+		s.Load1, s.Load5, s.Load15, s.RxBPS, s.TxBPS, s.DiskReadBPS, s.DiskWriteBPS, s.TCP, s.TCPEstablished, s.TempC, disk.Percent, disk.RootPercent)
 	if err != nil {
 		return false, err
 	}
@@ -172,6 +173,8 @@ func (s *store) report(ctx context.Context, id, token string, r model.Report, no
 			return err
 		}
 		if added && sample.AtMS > newest {
+			disk := summarizeVolumes(sample.Volumes)
+			sample.DiskPercent, sample.RootPercent = disk.Percent, disk.RootPercent
 			latest, newest = &sample, sample.AtMS
 		}
 	}

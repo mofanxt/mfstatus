@@ -132,7 +132,7 @@ func (s *Server) routes() http.Handler {
 	m.HandleFunc("GET /assets/{file}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")
 		switch name {
-		case "app.js", "front.js", "land.json", "country.js", "charts.js", "forms.js", "style.css", "favicon.png":
+		case "app.js", "front.js", "monitor.js", "front.css", "theme.js", "land.json", "country.js", "charts.js", "forms.js", "style.css", "favicon.png":
 			http.ServeFileFS(w, r, static, name)
 		default:
 			http.NotFound(w, r)
@@ -614,7 +614,14 @@ func (s *Server) agentReport(w http.ResponseWriter, r *http.Request) {
 	var body model.Report
 	if read(w, r, &body, 2<<20) {
 		body.Host.CountrySource = ""
-		if code := s.countries.lookup(s.countries.peer(r)); code != "" {
+		ip := s.countries.peer(r)
+		body.Host.ReportFamily = ""
+		if ip.Is4() {
+			body.Host.ReportFamily = "IPv4"
+		} else if ip.Is6() {
+			body.Host.ReportFamily = "IPv6"
+		}
+		if code := s.countries.lookup(ip); code != "" {
 			body.Host.CountryCode = code
 			body.Host.CountrySource = "source_ip"
 		} else if validCountry(body.Host.CountryCode) {

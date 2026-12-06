@@ -13,3 +13,4 @@
 
 deploy/agents/
 deploy/geo/
+/tests/ui/node_modules/

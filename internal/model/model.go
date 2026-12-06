@@ -45,6 +45,7 @@ type Node struct {
 }
 
 type HostInfo struct {
+	ReportFamily  string `json:"report_family,omitempty"`
 	CountryCode   string `json:"country_code,omitempty"`
 	CountrySource string `json:"country_source,omitempty"`
 	Hostname      string `json:"hostname"`
@@ -72,6 +73,8 @@ type Interface struct {
 }
 
 type Sample struct {
+	DiskPercent    *float64    `json:"disk_percent,omitempty"`
+	RootPercent    *float64    `json:"root_percent,omitempty"`
 	SystemAtMS     int64       `json:"system_at_ms,omitempty"`
 	AtMS           int64       `json:"at_ms"`
 	CPUAvg         *float64    `json:"cpu_avg,omitempty"`
@@ -106,6 +109,7 @@ type Report struct {
 }
 
 type Target struct {
+	Operator        string   `json:"operator,omitempty"`
 	SortOrder       int      `json:"sort_order"`
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
