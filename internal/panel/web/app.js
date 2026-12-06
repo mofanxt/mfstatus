@@ -420,7 +420,7 @@ function detail(id) {
   const last = n.latest;
   const mounted = table(["挂载点", "文件系统", "已用", "可用", "容量", "使用率"], (last?.volumes || []).map(v => h("tr", {},
     cell([h("strong", {}, v.mount), h("small", {}, v.device)]), cell(v.fs), cell(bytes(v.used), "numeric"), cell(bytes(v.available), "numeric"),
-    cell(bytes(v.total), "numeric"), cell(meter(v.total > 0 ? 100 * v.used / v.total : null)))), "暂无挂载点数据");
+    cell(bytes(v.total), "numeric"), cell(meter(v.used + v.available > 0 ? 100 * v.used / (v.used + v.available) : null)))), "暂无挂载点数据");
   const interfaces = table(["网卡", "累计接收", "累计发送", "计量"], (last?.interfaces || []).map(i => h("tr", {},
     cell(i.name), cell(bytes(i.rx_counter), "numeric"), cell(bytes(i.tx_counter), "numeric"), cell(i.selected ? "用于网速" : "—"))),
   "暂无网卡数据");

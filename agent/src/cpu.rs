@@ -138,11 +138,33 @@ mod tests {
 
     #[test]
     fn configured_five_second_peak_excludes_long_gaps() {
-       let start=Instant::now();let mut w=CpuWindow::default();w.set_cadence(5);
-       w.previous=Some((start,Counters{total:100,idle:50}));
-       w.record_peak(start+Duration::from_secs(5),Some(Counters{total:600,idle:450}));
-       w.record_peak(start+Duration::from_secs(16),Some(Counters{total:1700,idle:450}));
-       let v=w.take(start+Duration::from_secs(16),CpuMode::Peak);assert_eq!(v.value,Some(20.));assert_eq!(v.covered_ms,5000);
+        let start = Instant::now();
+        let mut w = CpuWindow::default();
+        w.set_cadence(5);
+        w.previous = Some((
+            start,
+            Counters {
+                total: 100,
+                idle: 50,
+            },
+        ));
+        w.record_peak(
+            start + Duration::from_secs(5),
+            Some(Counters {
+                total: 600,
+                idle: 450,
+            }),
+        );
+        w.record_peak(
+            start + Duration::from_secs(16),
+            Some(Counters {
+                total: 1700,
+                idle: 450,
+            }),
+        );
+        let v = w.take(start + Duration::from_secs(16), CpuMode::Peak);
+        assert_eq!(v.value, Some(20.));
+        assert_eq!(v.covered_ms, 5000);
     }
 
     #[test]

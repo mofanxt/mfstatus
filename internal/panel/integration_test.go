@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -239,5 +240,18 @@ func TestProxyCountrySource(t *testing.T) {
 	r.RemoteAddr = "203.0.113.9:45"
 	if ip := c.peer(r).String(); ip != "203.0.113.9" {
 		t.Fatal(ip)
+	}
+}
+
+func TestDiskSummaryReservedBlocksAndMountAliases(t *testing.T) {
+	vols := []model.Volume{
+		{Device: "root", FS: "ext4", Mount: "/overlay", Total: 100, Used: 30, Available: 60},
+		{Device: "overlay", FS: "overlay", Mount: "/", Total: 100, Used: 30, Available: 60},
+		{Device: "data", FS: "ext4", Mount: "/mnt/data", Total: 200, Used: 60, Available: 120},
+		{Device: "data", FS: "ext4", Mount: "/srv/data", Total: 200, Used: 60, Available: 120},
+		{Device: "efi", FS: "vfat", Mount: "/boot/efi", Total: 20, Used: 10, Available: 10},
+	}
+	if v := volumeUsage(vols); v == nil || math.Abs(*v-100.0/3) > 1e-8 {
+		t.Fatal("磁盘汇总错误", v)
 	}
 }

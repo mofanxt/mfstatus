@@ -33,7 +33,9 @@ case "$init" in
  openrc|procd) asset=mfstatus-agent.$init; unit=/etc/init.d/mfstatus-agent;;
 esac
 fetch "downloads/$asset" "$tmp/unit"
-mkdir -p /etc/mfstatus /usr/local/bin
+mkdir -p /etc/mfstatus
+# 新建程序路径须允许服务账户穿过，不改变既有目录的权限。
+(umask 022; mkdir -p /usr/local/bin)
 if ! id mfstatus >/dev/null 2>&1; then
  case "$init" in
  procd)
@@ -54,6 +56,9 @@ move_file "$tmp/$file" /usr/local/bin/mfstatus-agent 0755
 case "$init" in
  systemd) move_file "$tmp/unit" "$unit" 0644; systemctl daemon-reload; systemctl enable mfstatus-agent.service; systemctl restart mfstatus-agent.service; systemctl is-active --quiet mfstatus-agent.service;;
  openrc) move_file "$tmp/unit" "$unit" 0755; rc-update add mfstatus-agent default; rc-service mfstatus-agent restart;;
- procd) move_file "$tmp/unit" "$unit" 0755; "$unit" enable; "$unit" restart;;
+ procd) move_file "$tmp/unit" "$unit" 0755; "$unit" enable
+    if "$unit" running; then "$unit" restart; else "$unit" start; fi
+    sleep 1
+    "$unit" running || abort "procd 服务未运行，请检查程序目录权限与系统日志";;
 esac
 echo "mfstatus Agent $version 已安装，服务已启动。"

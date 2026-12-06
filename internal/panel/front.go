@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/mofanxt/mfstatus/internal/model"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -82,15 +83,7 @@ func (s *Server) frontOverview(w http.ResponseWriter, r *http.Request) {
 		var latest *model.Sample
 		if n.Latest != nil {
 			v := *n.Latest
-			for _, d := range v.Volumes {
-				if (d.Mount == "/" || disk == nil) && d.Total > 0 {
-					x := 100 * float64(d.Used) / float64(d.Total)
-					disk = &x
-					if d.Mount == "/" {
-						break
-					}
-				}
-			}
+			disk = volumeUsage(v.Volumes)
 			v.Interfaces = nil
 			v.Volumes = nil
 			v.RxBytes = 0
@@ -136,4 +129,39 @@ func (s *Server) frontNetwork(ctx context.Context, visible map[string]bool) ([]a
 		}
 	}
 	return out, points, nil
+}
+
+// 与 df 的使用率口径一致，文件系统保留块不计入普通用户的可用空间。
+// 排除启动分区、重复绑定挂载，以及和物理根分区指向同一存储的 overlay。
+func volumeUsage(volumes []model.Volume) *float64 {
+	sizes := map[int64]bool{}
+	seen := map[string]bool{}
+	for _, v := range volumes {
+		if v.FS != "overlay" && !skipVolume(v.Mount) {
+			sizes[v.Total] = true
+		}
+	}
+	var used, available float64
+	for _, v := range volumes {
+		if v.Total <= 0 || skipVolume(v.Mount) {
+			continue
+		}
+		if v.FS == "overlay" && (v.Mount != "/" || sizes[v.Total]) {
+			continue
+		}
+		if seen[v.Device] {
+			continue
+		}
+		seen[v.Device] = true
+		used += float64(v.Used)
+		available += float64(v.Available)
+	}
+	if used+available == 0 {
+		return nil
+	}
+	ratio := 100 * used / (used + available)
+	return &ratio
+}
+func skipVolume(m string) bool {
+	return m == "/boot" || strings.HasPrefix(m, "/boot/") || strings.HasPrefix(m, "/var/lib/docker/")
 }
