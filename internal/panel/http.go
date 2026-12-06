@@ -46,7 +46,6 @@ type Server struct {
 	secure    bool
 
 	mu       sync.Mutex
-	sessions map[string]time.Time
 	attempts map[string]loginAttempts
 }
 
@@ -83,7 +82,7 @@ func New(options Options) (*Server, error) {
 	store.countries = countries
 	s := &Server{countries: countries,
 		agentDir: options.AgentDir, store: store, password: hashSecret(options.Password), secure: !options.AllowInsecureCookie,
-		sessions: make(map[string]time.Time), attempts: make(map[string]loginAttempts),
+		attempts: make(map[string]loginAttempts),
 	}
 	s.handler = s.routes()
 	return s, nil
@@ -219,9 +218,7 @@ func (s *Server) loggedIn(r *http.Request) bool {
 	if err != nil || len(c.Value) != 43 {
 		return false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.sessions[c.Value].After(time.Now())
+	return s.sessionValid(r.Context(), c.Value, time.Now())
 }
 
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
@@ -263,22 +260,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Password string `json:"password"`
+		Remember bool   `json:"remember"`
 	}
 	if !read(w, r, &body, 2048) {
 		return
 	}
-	switch s.startSession(w, r, body.Password) {
+	switch s.startSession(w, r, body.Password, body.Remember) {
 	case http.StatusOK:
 		send(w, map[string]bool{"logged_in": true}, nil)
 	case http.StatusTooManyRequests:
 		sendStatus(w, http.StatusTooManyRequests, map[string]string{"error": "登录尝试过多，请稍后再试"})
-	default:
+	case http.StatusUnauthorized:
 		send(w, nil, errDenied)
+	default:
+		sendStatus(w, http.StatusServiceUnavailable, map[string]string{"error": "暂时无法建立登录会话"})
 	}
 }
 
 // HTML 表单和 JSON 接口共用限速、口令校验及会话签发。
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request, password string) int {
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, password string, remember bool) int {
 	now := time.Now()
 	if !s.allowLogin(r, now) {
 		w.Header().Set("Retry-After", "300")
@@ -287,25 +287,24 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, password s
 	if subtle.ConstantTimeCompare(s.password, hashSecret(password)) != 1 {
 		return http.StatusUnauthorized
 	}
-	token, expiry := secret(), now.Add(24*time.Hour)
-	s.mu.Lock()
-	for key, expires := range s.sessions {
-		if !expires.After(now) {
-			delete(s.sessions, key)
-		}
+	token := secret()
+	ttl := ordinarySessionTTL
+	if remember {
+		ttl = rememberedSessionTTL
 	}
-	if len(s.sessions) >= 64 {
-		var oldest string
-		for key, expires := range s.sessions {
-			if oldest == "" || expires.Before(s.sessions[oldest]) {
-				oldest = key
-			}
-		}
-		delete(s.sessions, oldest)
+	expiry := now.Add(ttl)
+	var previous []byte
+	if old, err := r.Cookie(sessionCookie); err == nil && len(old.Value) == 43 {
+		previous = s.sessionDigest(old.Value)
 	}
-	s.sessions[token] = expiry
-	s.mu.Unlock()
-	s.setCookie(w, token, expiry, 86400)
+	if err := s.issueSession(r.Context(), s.sessionDigest(token), previous, now, expiry); err != nil {
+		return http.StatusServiceUnavailable
+	}
+	if remember {
+		s.setCookie(w, token, expiry, int(ttl/time.Second))
+	} else {
+		s.setCookie(w, token, time.Time{}, 0)
+	}
 	return http.StatusOK
 }
 
@@ -315,10 +314,13 @@ func (s *Server) setCookie(w http.ResponseWriter, value string, expires time.Tim
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	c, _ := r.Cookie(sessionCookie)
-	s.mu.Lock()
-	delete(s.sessions, c.Value)
-	s.mu.Unlock()
+	c, err := r.Cookie(sessionCookie)
+	if err == nil {
+		if _, err = s.store.db.ExecContext(r.Context(), "DELETE FROM admin_sessions WHERE token_hash=?", s.sessionDigest(c.Value)); err != nil {
+			sendStatus(w, http.StatusServiceUnavailable, map[string]string{"error": "暂时无法退出登录，请重试"})
+			return
+		}
+	}
 	s.setCookie(w, "", time.Unix(1, 0), -1)
 	send(w, map[string]bool{"logged_in": false}, nil)
 }

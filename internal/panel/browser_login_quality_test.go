@@ -75,7 +75,7 @@ func TestNativeLoginAndReturn(t *testing.T) {
 	}
 }
 
-func TestExplicitBrowserPasswordSave(t *testing.T) {
+func TestLoginFormJSONResponse(t *testing.T) {
 	const password = "synthetic save fixture"
 	app, err := New(Options{Database: ":memory:", Password: password, Zone: time.UTC, MetricDays: 31, ProbeDays: 14})
 	if err != nil {
@@ -98,7 +98,7 @@ func TestExplicitBrowserPasswordSave(t *testing.T) {
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, req)
 		if w.Code != c.status || !strings.Contains(w.Body.String(), c.want) || strings.Contains(w.Body.String(), password) || (c.status == 200) != (len(w.Result().Cookies()) == 1) {
-			t.Fatal("浏览器保存请求的认证、返回地址或会话错误")
+			t.Fatal("登录表单 JSON 响应的认证、返回地址或会话错误")
 		}
 	}
 }

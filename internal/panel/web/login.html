@@ -8,8 +8,7 @@
 <label for="username">用户名</label><input type="text" id="username" name="username" autocomplete="username" value="admin" autocapitalize="none" spellcheck="false" required aria-describedby="account-note">
 <small id="account-note">当前管理员账号为 admin</small>
 <label for="current-password">管理员密码</label><div class="password-box"><input type="password" id="current-password" name="password" autocomplete="current-password" required placeholder="请输入密码"><button type="button" id="password-visibility" aria-label="显示密码" aria-pressed="false" data-icon="eye" hidden></button></div>
-<label id="password-save-choice" class="password-save-choice" hidden><input id="password-save" type="checkbox">在此浏览器保存密码</label>
-<small id="password-save-help" hidden>登录成功后由浏览器询问是否保存。若未弹出，可点击 Chrome 地址栏右侧的钥匙图标。</small>
+<label class="remember-login" for="remember-login"><input type="checkbox" id="remember-login" name="remember" value="1"{{if .Remember}} checked{{end}}>30 天内保持登录</label>
 <p id="login-error" class="error" role="alert"{{if not .Error}} hidden{{end}}>{{.Error}}</p>
 <button class="sign-in-submit" type="submit">登录</button>
 </form></section></main>

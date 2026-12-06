@@ -75,12 +75,14 @@ func openStore(path string, zone *time.Location, metricDays, probeDays int) (*st
 	var upgrade string
 	switch version {
 	case 0:
-		upgrade = schema
+		upgrade = schema + migrationV4
 	case 1:
-		upgrade = migrationV2 + migrationV3
+		upgrade = migrationV2 + migrationV3 + migrationV4
 	case 2:
-		upgrade = migrationV3
+		upgrade = migrationV3 + migrationV4
 	case 3:
+		upgrade = migrationV4
+	case 4:
 	default:
 		db.Close()
 		return nil, fmt.Errorf("不能读取数据库版本 %d", version)
@@ -195,6 +197,11 @@ ALTER TABLE samples ADD COLUMN root_percent REAL;
 PRAGMA user_version=3;
 `
 
+const migrationV4 = `
+CREATE TABLE admin_sessions(token_hash BLOB NOT NULL PRIMARY KEY CHECK(length(token_hash)=32), expires_ms INTEGER NOT NULL);
+PRAGMA user_version=4;
+`
+
 func identifier() string {
 	var buf [12]byte
 	_, _ = rand.Read(buf[:])
@@ -224,6 +231,9 @@ func changed(result sql.Result, err error) error {
 }
 
 func (s *store) prune(ctx context.Context, now time.Time) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM admin_sessions WHERE expires_ms<=?", now.UnixMilli()); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, "DELETE FROM samples WHERE at_ms < ?", now.AddDate(0, 0, -s.metricDays).UnixMilli()); err != nil {
 		return err
 	}

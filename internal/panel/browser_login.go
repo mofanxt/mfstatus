@@ -22,12 +22,15 @@ func loginReturn(raw string) string {
 	return (&url.URL{Path: u.Path, Fragment: u.Fragment}).String()
 }
 
-func renderLogin(w http.ResponseWriter, status int, next, message string) {
+func renderLogin(w http.ResponseWriter, status int, next, message string, remember bool) {
 	// 原生表单导航需要保留同源 Origin。跨站导航仍然不发送来源。
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_ = signInTemplate.Execute(w, struct{ Next, Error string }{next, message})
+	_ = signInTemplate.Execute(w, struct {
+		Next, Error string
+		Remember    bool
+	}{next, message, remember})
 }
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
@@ -36,17 +39,18 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
-	renderLogin(w, http.StatusOK, next, "")
+	renderLogin(w, http.StatusOK, next, "", false)
 }
 
 func (s *Server) submitLogin(w http.ResponseWriter, r *http.Request) {
 	jsonReply := r.Header.Get("Accept") == "application/json"
+	remember := false
 	fail := func(status int, next, message string) {
 		if jsonReply {
 			sendStatus(w, status, map[string]string{"error": message})
 			return
 		}
-		renderLogin(w, status, next, message)
+		renderLogin(w, status, next, message, remember)
 	}
 	if !s.sameOrigin(r) {
 		fail(http.StatusForbidden, "/", "请从本站登录页面提交。")
@@ -63,11 +67,12 @@ func (s *Server) submitLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := loginReturn(r.PostForm.Get("next"))
+	remember = r.PostForm.Get("remember") == "1"
 	password := r.PostForm.Get("password")
 	if r.PostForm.Get("username") != "admin" {
 		password = ""
 	}
-	switch status := s.startSession(w, r, password); status {
+	switch status := s.startSession(w, r, password, remember); status {
 	case http.StatusOK:
 		if jsonReply {
 			sendStatus(w, status, map[string]string{"next": next})
@@ -76,7 +81,9 @@ func (s *Server) submitLogin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 	case http.StatusTooManyRequests:
 		fail(status, next, "登录尝试过多，请稍后再试。")
-	default:
+	case http.StatusUnauthorized:
 		fail(status, next, "账号或密码不正确，请重新输入。")
+	default:
+		fail(status, next, "暂时无法建立登录会话，请稍后再试。")
 	}
 }
