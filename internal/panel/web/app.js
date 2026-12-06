@@ -62,31 +62,10 @@ async function api(url, method = "GET", data) {
   return body;
 }
 
-function loginView(message = "") {
+function loginView() {
   loggedIn = false;
-  topbar.hidden = true; document.body.classList.add("signed-out");
-  if (modal.open) modal.close();
   clearCharts();
-  const input = field("管理员密码", "password", {type: "password", autocomplete: "current-password", required: true});
-  const error = h("p", {class: "error", role: "alert", hidden: !message}, message);
-  const submit = h("button", {type: "submit", class: "primary"}, "登录");
-  const form = h("form", {onsubmit: async event => {
-    event.preventDefault();
-    submit.disabled = true;
-    error.hidden = true;
-    try {
-      await api("/api/session", "POST", {password: new FormData(form).get("password")});
-      loggedIn = true;
-      topbar.hidden = false; document.body.classList.remove("signed-out");
-      await refresh();
-    } catch (err) {
-      error.textContent = err.message;
-      error.hidden = false;
-    } finally { submit.disabled = false; }
-  }}, input, error, submit);
-  main.replaceChildren(h("div", {class: "login"}, h("section", {class: "panel login-card"},
-    h("div", {class: "brand"}, h("span", {class: "mark", "aria-hidden": true}, h("i"), h("i"), h("i")), "mfstatus"),
-    h("h1", {}, "登录控制台"), form)));
+  location.replace("/login?next="+encodeURIComponent(location.pathname+location.hash));
 }
 
 function route() {

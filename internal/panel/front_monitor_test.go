@@ -31,14 +31,14 @@ func TestMigrateHistoricalDiskFromV2(t *testing.T) {
 	if _, err = s.db.Exec("INSERT INTO samples(node_id,at_ms,cpu_covered_ms,mem) VALUES(?,?,0,50)", node.ID, old); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.db.Close(); err != nil {
+	if err = s.close(); err != nil {
 		t.Fatal(err)
 	}
 	s, err = openStore(path, time.UTC, 31, 14)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.db.Close()
+	defer s.close()
 	vols := []model.Volume{{Mount: "/", Device: "root", FS: "ext4", Total: 100, Used: 40, Available: 50}, {Mount: "/mnt/data", Device: "data", FS: "ext4", Total: 200, Used: 80, Available: 120}, {Mount: "/boot", Device: "efi", FS: "vfat", Total: 400, Used: 399, Available: 1}}
 	if err = s.report(ctx, node.ID, node.Token, model.Report{Samples: []model.Sample{{AtMS: now.UnixMilli(), Volumes: vols, DiskPercent: ptr(99.), RootPercent: ptr(99.)}}}, now); err != nil {
 		t.Fatal(err)

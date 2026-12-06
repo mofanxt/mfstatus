@@ -109,7 +109,7 @@ try{
   for(const n of all?status.nodes:[node]){
     const assigned=status.targets.filter(t=>t.node_ids.includes(n.id));if(!assigned.length)continue;
     await p.goto(base+"/#node/"+n.id+"/network");
-    const choose=p.getByLabel("探测目标");
+    await p.getByRole("button",{name:"1h",exact:true}).click();const choose=p.getByLabel("探测目标");
     for(const t of all?assigned:[target]){
       await choose.waitFor();if(await choose.inputValue()!==t.id)await choose.selectOption(t.id);
       await p.waitForFunction(()=>document.querySelectorAll(".metric-panel .chart[data-samples]").length===2);
@@ -130,9 +130,9 @@ try{
         const canvas=panel.locator("canvas");await canvas.focus();await canvas.press("End");const last=await view(panel);await verify(panel,last,await payload(state,historyNet(t,n)));
         await canvas.press("ArrowLeft");const prev=await view(panel);assert(prev.at<last.at);await canvas.press("ArrowRight");assert.equal((await view(panel)).at,last.at);
         await canvas.press("Escape");assert.equal(await panel.locator(".chart-tip:not([hidden])").count(),0);await p.mouse.move(3,3);
-        const range=p.getByLabel("时间范围");await range.selectOption("6");await panel.locator(".chart[data-samples]").waitFor();
+        await p.getByRole("button",{name:"6h",exact:true}).click();await panel.locator(".chart[data-samples]").waitFor();
         const expanded=await payload(state,historyNet(t,n,6));assert(expanded.to_ms-expanded.from_ms>=6*3600000-1000);
-        await verify(panel,await point(p,panel,"mouse",[.95,.97,.94,.89,.8,.65,.5,.3]),expanded);await range.selectOption("1");await panel.locator(".chart[data-samples]").waitFor();
+        await verify(panel,await point(p,panel,"mouse",[.95,.97,.94,.89,.8,.65,.5,.3]),expanded);await p.getByRole("button",{name:"1h",exact:true}).click();await panel.locator(".chart[data-samples]").waitFor();
         const alt=assigned.find(a=>a.id!==t.id);if(alt){await p.locator("tbody").getByRole("button",{name:alt.name,exact:true}).click();assert.equal(await choose.inputValue(),alt.id);await byMetric(p,"probe").locator(".chart[data-samples]").waitFor();
           await verify(panel,await point(p,panel),await payload(state,historyNet(alt,n)))}
       }

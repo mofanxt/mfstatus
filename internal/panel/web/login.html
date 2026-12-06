@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>管理员登录 · mfstatus</title><link rel="icon" href="/assets/favicon.png"><link rel="stylesheet" href="/assets/style.css"><link rel="stylesheet" href="/assets/front.css"><script type="module" src="/assets/theme.js"></script><script type="module" src="/assets/login.js"></script></head>
+<body class="front sign-in"><header class="front-bar"><div><a href="/" class="wordmark"><span class="logo">m</span>mfstatus</a><nav aria-label="前台导航"><a href="/" data-icon="home">首页</a><a href="/#network" data-icon="pulse">网络质量</a><span data-theme-picker></span><a href="/login" data-icon="user" aria-current="page">登录</a></nav></div></header>
+<main class="sign-in-main"><section class="sign-in-card">
+<header><span class="sign-in-mark" data-icon="lock" aria-hidden="true"></span><h1>管理员登录</h1><p>Admin Login</p></header>
+<form id="sign-in-form" action="/login" method="post" autocomplete="on">
+<input type="hidden" name="next" value="{{.Next}}">
+<label for="username">用户名</label><input type="text" id="username" name="username" autocomplete="username" value="admin" readonly required aria-describedby="account-note">
+<small id="account-note">当前管理员账号为 admin</small>
+<label for="current-password">管理员密码</label><div class="password-box"><input type="password" id="current-password" name="password" autocomplete="current-password" required placeholder="请输入密码"><button type="button" id="password-visibility" aria-label="显示密码" aria-pressed="false" data-icon="eye" hidden></button></div>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+<button class="sign-in-submit" type="submit">登录</button>
+</form></section></main>
+<footer class="credits">mfstatus · 节点与网络监控</footer><dialog id="modal"></dialog></body></html>

@@ -15,6 +15,7 @@ import (
 // 公开页面使用单独的数据结构，不返回主机名、网卡、地址、配置、备注或未分享节点。
 func (s *Server) frontRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/status", s.frontOverview)
+	m.HandleFunc("GET /api/status/network/summary", s.frontQuality)
 	m.HandleFunc("GET /api/status/nodes/{id}/history", func(w http.ResponseWriter, r *http.Request) {
 		if !s.canView(r, r.PathValue("id")) {
 			send(w, nil, errMissing)
@@ -134,7 +135,7 @@ func (s *Server) frontNetwork(ctx context.Context, visible map[string]bool) ([]a
 			}
 		}
 		if len(ids) > 0 && t.Enabled {
-			out = append(out, map[string]any{"id": t.ID, "name": t.Name, "region": t.Region, "node_ids": ids, "interval_seconds": t.IntervalSeconds, "operator": operatorLabel(t.Operator, t.Name), "trends": strips})
+			out = append(out, map[string]any{"id": t.ID, "name": t.Name, "region": t.Region, "revision": t.Revision, "node_ids": ids, "interval_seconds": t.IntervalSeconds, "operator": operatorLabel(t.Operator, t.Name), "trends": strips})
 			active[t.ID] = true
 		}
 	}

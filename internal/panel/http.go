@@ -71,13 +71,13 @@ func New(options Options) (*Server, error) {
 	}
 	if options.Demo {
 		if err := store.seedDemo(context.Background(), time.Now()); err != nil {
-			store.db.Close()
+			store.close()
 			return nil, err
 		}
 	}
 	countries, err := openCountries(options.CountryFile, options.TrustedProxies)
 	if err != nil {
-		store.db.Close()
+		store.close()
 		return nil, err
 	}
 	store.countries = countries
@@ -93,7 +93,7 @@ func (s *Server) Close() error {
 	if s.countries.db != nil {
 		s.countries.db.Close()
 	}
-	return s.store.db.Close()
+	return s.store.close()
 }
 
 func (s *Server) Maintenance(ctx context.Context) {
@@ -128,11 +128,13 @@ func (s *Server) routes() http.Handler {
 	static, _ := fs.Sub(web, "web")
 	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "front.html") })
 	m.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "index.html") })
+	m.HandleFunc("GET /login", s.loginPage)
+	m.HandleFunc("POST /login", s.submitLogin)
 	s.frontRoutes(m)
 	m.HandleFunc("GET /assets/{file}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")
 		switch name {
-		case "app.js", "front.js", "monitor.js", "front.css", "theme.js", "land.json", "country.js", "charts.js", "chart-readout.js", "forms.js", "style.css", "favicon.png":
+		case "app.js", "front.js", "monitor.js", "front.css", "login.js", "quality.js", "resource-cards.js", "node-network.js", "theme.js", "land.json", "country.js", "charts.js", "chart-readout.js", "forms.js", "style.css", "favicon.png":
 			http.ServeFileFS(w, r, static, name)
 		default:
 			http.NotFound(w, r)
@@ -265,15 +267,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !read(w, r, &body, 2048) {
 		return
 	}
+	switch s.startSession(w, r, body.Password) {
+	case http.StatusOK:
+		send(w, map[string]bool{"logged_in": true}, nil)
+	case http.StatusTooManyRequests:
+		sendStatus(w, http.StatusTooManyRequests, map[string]string{"error": "登录尝试过多，请稍后再试"})
+	default:
+		send(w, nil, errDenied)
+	}
+}
+
+// HTML 表单和 JSON 接口共用限速、口令校验及会话签发。
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, password string) int {
 	now := time.Now()
 	if !s.allowLogin(r, now) {
 		w.Header().Set("Retry-After", "300")
-		sendStatus(w, http.StatusTooManyRequests, map[string]string{"error": "登录尝试过多，请稍后再试"})
-		return
+		return http.StatusTooManyRequests
 	}
-	if subtle.ConstantTimeCompare(s.password, hashSecret(body.Password)) != 1 {
-		send(w, nil, errDenied)
-		return
+	if subtle.ConstantTimeCompare(s.password, hashSecret(password)) != 1 {
+		return http.StatusUnauthorized
 	}
 	token, expiry := secret(), now.Add(24*time.Hour)
 	s.mu.Lock()
@@ -294,7 +306,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.sessions[token] = expiry
 	s.mu.Unlock()
 	s.setCookie(w, token, expiry, 86400)
-	send(w, map[string]bool{"logged_in": true}, nil)
+	return http.StatusOK
 }
 
 func (s *Server) setCookie(w http.ResponseWriter, value string, expires time.Time, maxAge int) {

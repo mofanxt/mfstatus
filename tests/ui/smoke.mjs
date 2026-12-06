@@ -31,6 +31,9 @@ const resourceKeys=["cpu","mem","storage","net","io","load","tcp","temp"];
 try{
   // 同一快照中的节点、策略、公开边界和每张卡片的读数须一致。
   const anonymous=await read("/api/status");assert.equal(anonymous.logged_in,false);
+  await go("/#network");await page.locator(".quality-overview").waitFor();assert(await page.locator("#front-login").isVisible());assert(await page.locator("#front-admin").isHidden());
+  await page.locator("#front-login").click();assert.equal(new URL(page.url()).pathname,"/login");assert.equal(await page.locator('[name=next]').inputValue(),"/#network");
+  assert.equal(await page.getByLabel("用户名",{exact:true}).getAttribute("autocomplete"),"username");assert.equal(await page.getByLabel("管理员密码").getAttribute("autocomplete"),"current-password");await snap("00-login");
   await go("/admin#nodes");await page.getByLabel("管理员密码").fill(secret);await press("登录");await heading("节点列表");
   const overview=await read("/api/overview"),targets=await read("/api/targets");
   const nodeCount=overview.nodes.length;assert(nodeCount>0);
@@ -68,12 +71,12 @@ try{
   await press("三网");assert.equal(await first.locator(".carrier-cell").count(),3);await press("综合");
   await press("名称");await press("切换排序方向");await page.getByRole("switch").check();await page.getByRole("switch").uncheck();
   await press("收起排序");await press("展开排序");
-  const tags=page.locator(".region-chips button");if(await tags.count()){const expected=Number(await tags.first().locator("small").textContent());await tags.first().click();assert.equal(await page.locator(".monitor-card").count(),expected);await tags.first().click()}
+  const tags=page.locator(".region-chips button");if(await tags.count()){const expected=Number(await tags.first().locator("small").getAttribute("data-total"));await tags.first().click();assert.equal(await page.locator(".monitor-card").count(),expected);await tags.first().click()}
   if(chosen.group){await page.getByLabel("分组",{exact:true}).selectOption(chosen.group);assert.equal(await page.locator(".monitor-card").count(),status.nodes.filter(n=>n.group===chosen.group).length);await page.getByLabel("分组",{exact:true}).selectOption("")}
   await page.getByLabel("节点状态",{exact:true}).selectOption("offline");assert.equal(await page.locator(".monitor-card").count(),status.nodes.filter(n=>!n.online).length);await page.getByLabel("节点状态",{exact:true}).selectOption("");
   const before=hits.length;await page.locator('.monitor-card[data-node="'+chosen.id+'"] .card-name').click();await ready();
   assert.equal(hits.length-before,1,"八组资源图共用一次历史请求");
-  const drawn=await dataset();assert.deepEqual(Object.keys(drawn).sort(),[...resourceKeys].sort());
+  assert.equal(await page.locator(".resource-instrument").count(),4);await press("1 小时");await ready();const drawn=await dataset();assert.deepEqual(Object.keys(drawn).sort(),[...resourceKeys].sort());
   const raw=await read("/api/status/nodes/"+chosen.id+"/history?hours=1");
   for(const [i,keys] of Object.entries({cpu:["cpu_peak","cpu_avg"],mem:["mem","swap"],storage:["disk_percent","root_percent"],net:["rx_bps","tx_bps"],io:["disk_read_bps","disk_write_bps"],load:["load1","load5","load15"],tcp:["tcp","tcp_established"],temp:["temp_c"]})){
     assert.equal(drawn[i]>0,raw.points.some(p=>keys.some(k=>Number.isFinite(p[k]))),i+" 图上样本与历史不符");
@@ -81,15 +84,15 @@ try{
   assert(drawn.cpu>0&&drawn.mem>0&&drawn.net>0&&drawn.io>0&&drawn.tcp>0,"需使用有历史记录的验收节点");
   if(!drawn.temp)await page.getByText("所选时段没有温度读数").waitFor();await snap("02-resources");
   for(const title of ["硬盘使用详情","网络设备"]){const panel=page.locator(".device-panel").filter({hasText:title});await panel.locator("summary").click();await page.waitForFunction(t=>[...document.querySelectorAll(".device-panel[open]")].some(el=>el.textContent.includes(t)&&(el.querySelector("tbody")||el.textContent.includes("暂无设备上报"))),title);await panel.locator("summary").click()}
-  await page.getByLabel("时间范围").selectOption("6");await ready();assert(hits.at(-1).includes("hours=6"));
-  if(nodeCount>1){await page.getByLabel("切换节点").selectOption(status.nodes.find(n=>n.id!==chosen.id).id);await ready();await page.getByLabel("切换节点").selectOption(chosen.id);await ready()}
+  await press("6 小时");await ready();assert(hits.at(-1).includes("hours=6"));
+  if(nodeCount>1){await page.getByLabel("节点选择器").click();await page.getByLabel("切换节点").selectOption(status.nodes.find(n=>n.id!==chosen.id).id);await ready();await page.getByLabel("节点选择器").click();await page.getByLabel("切换节点").selectOption(chosen.id);await ready()}
   const ownTargets=status.targets.filter(t=>t.node_ids.includes(chosen.id));await page.locator(".route-tabs").getByText("网络质量",{exact:true}).click();
   if(ownTargets.length){await page.waitForSelector('[data-metric="loss"] .chart[data-samples]');assert.equal(await page.locator("tbody tr").count(),ownTargets.length);await page.getByLabel("探测目标").selectOption(ownTargets.at(-1).id);await page.waitForSelector('[data-metric="probe"] canvas')}
   const empty=status.nodes.find(n=>!status.targets.some(t=>t.node_ids.includes(n.id)));
-  if(empty){await page.getByLabel("切换节点").selectOption(empty.id);await page.getByText("此节点尚未分配 TCPing 目标").waitFor()}
+  if(empty){await page.getByLabel("节点选择器").click();await page.getByLabel("切换节点").selectOption(empty.id);await page.getByText("此节点尚未分配 TCPing 目标").waitFor()}
   if(status.targets.length){
-    await go("/#network");await page.waitForSelector('[data-metric="probe"] .chart[data-samples]');await page.getByLabel("搜索节点或线路").fill("no-matching-monitor");await page.getByText("没有匹配的节点或线路").waitFor();await page.getByLabel("搜索节点或线路").fill("");
-    await press("跨节点对比");const multi=status.targets.find(t=>t.node_ids.length>1)||status.targets[0];await page.locator(".network-index").getByRole("button",{name:multi.name,exact:true}).click();
+    await go("/#network");await page.waitForSelector(".q-table tbody tr[data-node]");await snap("03-network-matrix");await press("搜索节点或线路");await page.getByRole("searchbox",{name:"搜索节点或线路"}).fill("no-matching-monitor");await page.getByText("没有匹配的节点或线路").waitFor();await page.getByRole("searchbox",{name:"搜索节点或线路"}).fill("");
+    await page.getByRole("link",{name:"跨节点对比",exact:true}).click();const multi=status.targets.find(t=>t.node_ids.length>1)||status.targets[0];await page.locator(".network-index").getByRole("button",{name:multi.name,exact:true}).click();
     await page.waitForSelector('[data-metric="compare-loss"] .chart[data-samples]');assert.equal(await page.locator('[data-metric="compare-latency"] .chart-legend li').count(),multi.node_ids.length);
     await snap("03-network");await go("/#network/"+multi.id+"/"+multi.node_ids[0]);await page.waitForSelector('[data-metric="probe"] canvas');assert.equal(await page.getByLabel("探测目标").inputValue(),multi.id);
   }
@@ -108,13 +111,14 @@ try{
     await snap("04-admin-targets");await page.locator("tbody tr").first().getByRole("link",{name:"查看"}).click();await heading("各来源最近一次探测");
     await press("编辑目标");for(const label of ["运营商","地址族","每轮尝试次数","轮内尝试间隔（毫秒）","单次超时（毫秒）"])await page.getByLabel(label,{exact:true}).waitFor();await press("取消");
   }
-  await page.getByLabel("界面主题").selectOption("light");assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
-  await go("/#node/"+chosen.id);await ready();assert.equal(await page.locator("html").getAttribute("data-theme"),"light");await page.getByLabel("界面主题").selectOption("dark");await ready();
+  await page.getByLabel("界面主题").click();await press("日间模式");assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
+  await go("/#node/"+chosen.id);await ready();assert.equal(await page.locator("html").getAttribute("data-theme"),"light");await page.getByLabel("界面主题").click();await press("夜间模式");await ready();
   await page.setViewportSize({width:390,height:844});
-  for(const [url,selector] of [["/","#main .monitor-card"],["/#node/"+chosen.id,".metric-panel canvas"],["/#network",status.targets.length?".network-content canvas":".blank-state"],["/admin#nodes","#node-rows table"],["/admin#network",targets.length?".target-filter":"#main .panel"],["/admin#sources","tbody tr"]]){
+  for(const [url,selector] of [["/","#main .monitor-card"],["/#node/"+chosen.id,".metric-panel canvas"],["/#network",".q-table"],["/admin#nodes","#node-rows table"],["/admin#network",targets.length?".target-filter":"#main .panel"],["/admin#sources","tbody tr"]]){
     await go(url);await page.waitForSelector(selector);assert(!/\[object (?:HTML|SVG|Object)|\b(?:NaN|undefined)\b/.test(await page.locator("main").innerText()));assert(await noOverflow(),"手机页面横向溢出 "+url);if(url.startsWith("/#node"))await snap("05-mobile-detail");
   }
   await go("/#home");await page.waitForSelector(".monitor-card");await page.locator("#front-logout").click();await page.waitForFunction(()=>document.querySelector("#front-logout").hidden);assert.equal((await read("/api/status")).logged_in,false);
+  assert(await page.locator("#front-login").isVisible());assert(await page.locator("#front-admin").isHidden());
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({nodes:nodeCount,targets:targets.length,groups:overview.groups.length,anonymous:exposed.length,cardFields:nodeCount*10,defaultResourcePanels:drawn,requestCountPerNode:1,networkViews:status.targets.length?2:0,adminSections:5,mobilePages:6,firstCard:{x:cardRect.x,y:cardRect.y,width:cardRect.width,height:cardRect.height},pageErrors:errors.length}));
 }finally{await browser.close()}

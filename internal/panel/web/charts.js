@@ -43,6 +43,17 @@ export function plot(root, data, series, options = {}) {
   series.forEach((item,i) => {legend.children[i].firstChild.style.backgroundColor = colors[item.color]});
   root.before(legend);
   const readout = samples ? chartReadout(root,canvas,data,series,colors,value,options) : null;
+  let geometry=null,drag=null;
+  const band=h("div",{class:"chart-zoom-band",hidden:true});
+  if(options.onZoom){root.append(band);canvas.classList.add("zoom-enabled")}
+  const xAt=e=>Math.max(geometry.left,Math.min(geometry.right,e.clientX-canvas.getBoundingClientRect().left));
+  const stopDrag=()=>{drag=null;band.hidden=true};
+  canvas.addEventListener("pointerdown",e=>{if(!options.onZoom||!geometry||e.button!==0)return;e.preventDefault();drag={id:e.pointerId,start:xAt(e)};canvas.setPointerCapture(e.pointerId)});
+  canvas.addEventListener("pointermove",e=>{if(drag?.id!==e.pointerId)return;const x=xAt(e);band.hidden=false;band.style.left=Math.min(x,drag.start)+"px";band.style.width=Math.abs(x-drag.start)+"px";band.style.top=geometry.top+"px";band.style.height=geometry.bottom-geometry.top+"px"});
+  canvas.addEventListener("pointerup",e=>{if(drag?.id!==e.pointerId)return;const start=drag.start,end=xAt(e);stopDrag();if(Math.abs(end-start)<8)return;
+    const time=px=>Math.round(data.from_ms+(px-geometry.left)*(data.to_ms-data.from_ms)/(geometry.right-geometry.left));options.onZoom(time(Math.min(start,end)),time(Math.max(start,end)))});
+  canvas.addEventListener("pointercancel",stopDrag);
+  canvas.addEventListener("keydown",e=>{if(e.key==="Escape")stopDrag()});
   function draw() {
     if (!root.isConnected) return;
     const width = root.clientWidth;
@@ -104,6 +115,11 @@ export function plot(root, data, series, options = {}) {
         if (Number.isFinite(p[item.key])) chunk.push(p);
       }
       if (chunk.length) chunks.push(chunk);
+      if(options.connectGaps&&chunks.length>1){
+        ctx.setLineDash([3,4]);ctx.strokeStyle=colors[item.color];ctx.lineWidth=1;
+        for(let i=1;i<chunks.length;i++){const a=chunks[i-1].at(-1),b=chunks[i][0];ctx.beginPath();ctx.moveTo(x(a.at_ms),y(a[item.key]));ctx.lineTo(x(b.at_ms),y(b[item.key]));ctx.stroke()}
+        ctx.setLineDash([]);
+      }
       ctx.strokeStyle = colors[item.color];
       ctx.lineWidth = 1.6;
       ctx.lineJoin = "round";
@@ -133,8 +149,13 @@ export function plot(root, data, series, options = {}) {
         ctx.stroke();
       }
     }
+    for(const mark of options.guides||[]){
+      if(!Number.isFinite(mark.value)||mark.value<lower||mark.value>upper)continue;
+      const pos=y(mark.value);ctx.setLineDash([3,4]);ctx.lineWidth=1;ctx.strokeStyle=colors[mark.color];ctx.beginPath();ctx.moveTo(left,pos);ctx.lineTo(right,pos);ctx.stroke();ctx.setLineDash([]);
+      ctx.fillStyle=colors[mark.color];ctx.textAlign="right";ctx.fillText(mark.name,right-3,pos-5);
+    }
     ctx.restore();
-    readout?.resize({width,height,left,right,top,bottom});
+    geometry={width,height,left,right,top,bottom};readout?.resize(geometry);
   }
 
   const size = new ResizeObserver(draw);

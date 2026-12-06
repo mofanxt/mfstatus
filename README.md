@@ -5,9 +5,10 @@
 ## 控制台
 
 - `/` 是只读前台。可按国家、分组和在线状态筛选，在卡片或列表中按名称、运行时间、延迟、丢包率和资源用量排序。卡片提供综合及三网视图，最近 24 个小时按小时展示延迟和丢包，空白时段表示没有观测。
-- 节点详情默认同时显示 CPU、内存与 Swap、硬盘使用率、网络带宽、硬盘读写、负载、TCP 连接和传感器温度八组曲线。它们共用一次历史请求和时间范围。没有传感器的主机保留空态。登录后可展开硬盘挂载点和网络设备。
+- 前台右上角的「登录」打开标准账号和密码表单，管理员账号为 `admin`。Chrome 可提示保存和自动填充。登录成功回到原前台或后台页面，是否保存由浏览器和用户决定。
+- 节点详情顶部展示处理器、内存、硬盘和带宽四张实时卡片。点击节点选择器可按名称、分组或地区搜索，键盘 `[` 和 `]` 切换上一台和下一台。资源页默认展示最近 10 分钟，同时显示 CPU、内存与 Swap、硬盘使用率、网络带宽、硬盘读写、负载、TCP 连接和传感器温度八组曲线。它们共用一次历史请求和时间范围。没有传感器的主机保留空态。登录后可展开硬盘挂载点和网络设备。
 - 在资源或网络曲线上移动鼠标，提示框会列出采样时间、各指标的值和单位。手机可轻点图表查看，再点图外收起。键盘聚焦图表后，左右方向键切换采样点，Home 和 End 跳到首尾，Escape 收起。缺测值显示为「—」，长时间没有采样的区段单独提示。
-- 网络质量可按节点查看各条线路，或选择同一目标横向比较各来源的延迟和连接失败率。综合延迟按成功连接数加权，失败率按尝试次数计算。三网分类可由目标名识别，也可在后台指定。
+- 网络质量总览用表格、卡片和 24 格走势展示每台节点的线路，支持按时段回看、运营商展开、晚高峰筛选和多来源比较。晚高峰按面板时区每天 20:00 至次日 00:00 计算。节点的网络质量页可叠加多条线路、单看延迟与抖动、拖动缩放或导出图表。分位值取所选时间粒度的平均延迟样本。也可查看各条线路，或选择同一目标横向比较各来源的延迟和连接失败率。综合延迟按成功连接数加权，失败率按尝试次数计算。三网分类可由目标名识别，也可在后台指定。
 - `/admin` 是管理后台，可添加节点、签发安装授权、修改采集策略和配置 TCPing。新节点默认私有，管理员登录后能在前台看到全部节点。未登录访客只能看到明确公开且启用的节点及其监控历史。
 - 资源包括 CPU、内存、Swap、平均负载、文件系统使用率、磁盘读写、实时收发速率、TCP 连接和传感器温度。服务不处理流量账单或续费。
 
@@ -68,6 +69,7 @@ MFSTATUS_ADMIN_PASSWORD='local-demo-only-password' go run ./cmd/mfstatus -dev-ht
 (cd tests/ui && npm ci && npx playwright install chromium)
 node tests/ui/chart-fixture.mjs
 MFSTATUS_URL=https://panel.example.org MFSTATUS_PASSWORD_FILE=/path/to/admin-password node tests/ui/smoke.mjs
+MFSTATUS_URL=https://panel.example.org MFSTATUS_PASSWORD_FILE=/path/to/admin-password node tests/ui/page-comparison.mjs
 MFSTATUS_URL=https://panel.example.org MFSTATUS_PASSWORD_FILE=/path/to/admin-password node tests/ui/chart-interactions.mjs
 ```
 

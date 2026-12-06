@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -29,12 +30,14 @@ func invalid(message string) error {
 }
 
 type store struct {
-	trends     probeTrendCache
-	countries  *countryDB
-	db         *sql.DB
-	zone       *time.Location
-	metricDays int
-	probeDays  int
+	trends        probeTrendCache
+	quality       qualityCache
+	qualityReader *sql.DB
+	countries     *countryDB
+	db            *sql.DB
+	zone          *time.Location
+	metricDays    int
+	probeDays     int
 }
 
 func openStore(path string, zone *time.Location, metricDays, probeDays int) (*store, error) {
@@ -95,7 +98,30 @@ func openStore(path string, zone *time.Location, metricDays, probeDays int) (*st
 			return nil, err
 		}
 	}
-	return &store{db: db, zone: zone, metricDays: metricDays, probeDays: probeDays}, nil
+	reader := db
+	if path != ":memory:" {
+		abs, e := filepath.Abs(path)
+		if e != nil {
+			db.Close()
+			return nil, e
+		}
+		// 独立的只读 WAL 连接使长时间范围的质量统计不占用 Agent 上报连接。
+		u := url.URL{Scheme: "file", Path: abs}
+		reader, e = sql.Open("sqlite", u.String()+"?mode=ro&_pragma=busy_timeout(5000)")
+		if e != nil {
+			db.Close()
+			return nil, e
+		}
+		reader.SetMaxOpenConns(1)
+	}
+	return &store{db: db, qualityReader: reader, zone: zone, metricDays: metricDays, probeDays: probeDays}, nil
+}
+
+func (s *store) close() error {
+	if s.qualityReader != nil && s.qualityReader != s.db {
+		return errors.Join(s.qualityReader.Close(), s.db.Close())
+	}
+	return s.db.Close()
 }
 
 const schema = `
