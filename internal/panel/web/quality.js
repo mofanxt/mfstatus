@@ -1,4 +1,4 @@
-import {h,btn} from "./forms.js";
+import {h,btn,showDialog,table,cell} from "./forms.js";
 import {icon,num,pct} from "./monitor.js";
 import {flag} from "./country.js";
 
@@ -94,14 +94,15 @@ export function qualityOverview(main,data,signal){
        chip([icon("clock"),"晚高峰"],s.evening,()=>change("evening",!s.evening),"晚高峰")));
    const toolbar=h("div",{class:"q-toolbar"},h("div",{class:"q-pills"},opt("表格","view","table"),opt("卡片","view","cards")),
      h("div",{class:"q-pills"},opt("运营商","columns","operator"),opt("线路 "+targets.length,"columns","target")),
-     choose("节点分组",[["","全部分组"],...[...new Set(data.nodes.map(n=>n.group||"未分组"))].map(g=>[g,g])],s.nodeGroup,x=>change("nodeGroup",x)),
+     choose("节点分组",[["","全部节点组"],...[...new Set(data.nodes.map(n=>n.group||"未分组"))].map(g=>[g,g])],s.nodeGroup,x=>change("nodeGroup",x)),
      choose("质量排序",[["default","默认排序"],["quality","综合质量"],["name","名称"]],s.sort,x=>change("sort",x)),
-     targets.length||s.group?choose("线路分组",[["","全部分组"],...[...new Set(data.targets.map(t=>t.region||"未分组"))].map(g=>[g,g])],s.group,x=>change("group",x)):null,
+     targets.length||s.group?choose("线路分组",[["","全部线路组"],...[...new Set(data.targets.map(t=>t.region||"未分组"))].map(g=>[g,g])],s.group,x=>change("group",x)):null,
      data.nodes.some(n=>!n.online)?chip("显示离线",s.offline,()=>change("offline",!s.offline)):null,
      h("div",{class:"q-key"},[["great","<60"],["good","<120"],["fair","<200"],["slow","<400ms"],["bad","≥400ms 或丢包 ≥10%"]].map(([k,label])=>h("span",{},h("i",{class:"q-"+k}),label))));
    const search=s.search?h("label",{class:"q-search"},icon("search"),h("input",{type:"search","aria-label":"搜索节点或线路",placeholder:"搜索节点或线路",value:s.query,oninput:e=>{s.query=e.target.value;draw();const f=root.querySelector('input[type=search]');f?.focus()}})):null;
    function column(c,r){const ts=c.targets.filter(t=>r.own.includes(t));if(!ts.length)return h("span",{class:"q-missing"},"—");
-     const display=reading(combine(r.get(ts),s.index));return link(display,joinNet(ts[0].id,r.n.id),"q-cell-link",{title:ts.map(t=>t.name).join("、")});}
+     const display=reading(combine(r.get(ts),s.index));if(ts.length===1)return link(display,joinNet(ts[0].id,r.n.id),"q-cell-link",{title:ts[0].name});
+     return btn(display,()=>showDialog(r.n.name+" · "+c.name+"线路",table(["探测目标","平均延迟","丢包率","抖动"],ts.map(t=>{const result=combine(r.get([t]),s.index);return h("tr",{},cell(link(t.name,joinNet(t.id,r.n.id),"q-col-link",{onclick:()=>document.querySelector("#modal").close()})),cell(ms(result.mean)),cell(pct(result.loss)),cell(ms(result.jitter)))}))),"q-cell-link q-operator-detail",{"aria-label":r.n.name+" · "+c.name+"线路明细",title:"查看 "+ts.length+" 条线路的分别读数"});}
    function nodeName(r){return h("span",{class:"q-node-choice"},h("input",{type:"checkbox","aria-label":"选择 "+r.n.name,checked:checked.has(r.n.id),onchange:e=>{if(e.target.checked)checked.add(r.n.id);else checked.delete(r.n.id);draw()}}),link([flag(r.n.country),h("span",{},h("b",{},r.n.name),h("small",{},r.n.group||"未分组")),h("i",{class:"live-dot"+(r.n.online?"":" offline")})],"#node/"+r.n.id+"/network","q-name"))}
    const content=loading&&!ds?h("p",{class:"q-empty",role:"status"},"正在读取网络质量…"):failure&&!ds?h("div",{class:"q-empty"},failure,btn("重试",load)):
      s.view==="cards"&&rows.length?h("div",{class:"q-card-grid"},rows.map(r=>h("article",{class:"q-card","data-node":r.n.id},nodeName(r),marks(r.stripes,ds,tz,pick,s.index),

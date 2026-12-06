@@ -27,7 +27,8 @@ try{
  const status=await req("/api/status"),n=status.nodes.find(n=>n.name===process.env.MFSTATUS_VERIFY_NODE)||status.nodes.find(n=>status.targets.filter(t=>t.node_ids.includes(n.id)).length>=2)||status.nodes[0];
  const own=status.targets.filter(t=>t.node_ids.includes(n.id));assert(own.length);
  const row=p.locator('.q-table tr[data-node="'+n.id+'"]');
- await snap("mf-network");assert.equal(await row.locator(".q-mark").count(),24);assert.equal(await p.locator(".q-timeline i").count(),24);
+ await snap("mf-network");const operatorDetail=row.locator(".q-operator-detail").first();if(await operatorDetail.count()){await operatorDetail.click();assert(await p.locator("dialog[open] tbody tr").count()>1);await bt("关闭").click()}
+ assert.equal(await row.locator(".q-mark").count(),24);assert.equal(await p.locator(".q-timeline i").count(),24);
  const wait=p.waitForResponse(r=>r.url().endsWith("/api/status/network/summary?hours=1"));await bt("1 小时").click();const matrix=await(await wait).json();await row.waitFor();
  const sums=[0,0,0,0,0,0];
  for(const t of own){
