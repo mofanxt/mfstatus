@@ -42,6 +42,7 @@ pub struct Policy {
     pub poll_seconds: u64,
     pub cpu_sample_seconds: u64,
     pub system_sample_seconds: u64,
+    pub process_sample_seconds: u64,
     pub task_batch: usize,
     pub probe_concurrency: usize,
     #[serde(default)]
@@ -61,6 +62,8 @@ impl Default for Policy {
             poll_seconds: 60,
             cpu_sample_seconds: 1,
             system_sample_seconds: 1,
+            // 旧管控未声明支持时，不发送额外字段。
+            process_sample_seconds: 0,
             task_batch: 20,
             probe_concurrency: 4,
             interfaces: None,
@@ -120,6 +123,8 @@ pub struct Host {
 
 #[derive(Clone, Default, Serialize)]
 pub struct Sample {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub processes: Option<crate::processes::Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stats_version: Option<u8>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

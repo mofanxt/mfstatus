@@ -37,6 +37,7 @@ impl Connection {
             || !(10..=3600).contains(&policy.report_seconds)
             || !(1..=policy.report_seconds).contains(&policy.cpu_sample_seconds)
             || policy.system_sample_seconds > policy.report_seconds
+            || policy.process_sample_seconds > policy.report_seconds
             || !(1..=64).contains(&policy.task_batch)
             || !(1..=32).contains(&policy.probe_concurrency)
             || policy.targets.len() > 32
@@ -145,6 +146,8 @@ pub async fn run(cfg: Config, client: Client) -> Result<()> {
     let mut due = now + Duration::from_secs(settings.report_seconds);
     let mut cpu_due = now + Duration::from_secs(1);
     let mut sys_due = now;
+    let mut procs = crate::processes::Collector::default();
+    let mut proc_due = now;
     let mut term = signal::unix::signal(signal::unix::SignalKind::terminate())?;
     let interrupt = signal::ctrl_c();
     tokio::pin!(interrupt);
@@ -154,6 +157,13 @@ pub async fn run(cfg: Config, client: Client) -> Result<()> {
             due
         } else {
             sys_due
+        };
+        let proc_wake = if settings.process_sample_seconds == 0
+            || due.saturating_duration_since(proc_due) < Duration::from_millis(100)
+        {
+            due
+        } else {
+            proc_due
         };
         tokio::select! {
             msg = policies.changed() => {
@@ -168,9 +178,12 @@ pub async fn run(cfg: Config, client: Client) -> Result<()> {
                 if next.system_sample_seconds!=settings.system_sample_seconds || next.report_seconds!=settings.report_seconds || next.interfaces!=settings.interfaces || next.aggregations!=settings.aggregations || next.cpu_mode!=settings.cpu_mode || next.cpu_sample_seconds!=settings.cpu_sample_seconds {
                    sys_due=Instant::now();system=system::Collector::default();sys_window=crate::windows::SystemWindow::default();cached=Sample::default();
                 }
+                if next.process_sample_seconds!=settings.process_sample_seconds || next.report_seconds!=settings.report_seconds || next.cpu_mode!=settings.cpu_mode || next.cpu_sample_seconds!=settings.cpu_sample_seconds || next.aggregations!=settings.aggregations || next.system_sample_seconds!=settings.system_sample_seconds || next.interfaces!=settings.interfaces {
+                    procs=crate::processes::Collector::default();proc_due=Instant::now();
+                }
                 settings = next;
             }
-            _ = tokio::time::sleep_until(if settings.choice("cpu").enabled(){due.min(cpu_due).min(sys_wake)}else{due.min(sys_wake)}) => {
+            _ = tokio::time::sleep_until(if settings.choice("cpu").enabled(){due.min(cpu_due).min(sys_wake).min(proc_wake)}else{due.min(sys_wake).min(proc_wake)}) => {
                 let now = Instant::now();
                 let stamp=unix_ms();
                 if settings.choice("cpu").enabled() && now>=cpu_due {
@@ -181,18 +194,28 @@ pub async fn run(cfg: Config, client: Client) -> Result<()> {
                 let reporting=now>=due;
                 let summary=reporting.then(||cpu.finish(now.into_std(),settings.choice("cpu")));
                 let sys_interval=settings.system_interval();
-                if now>=sys_wake || reporting {
+                let regular=now>=sys_wake || reporting;
+                let scan=settings.process_sample_seconds!=0 && (now>=proc_wake || reporting);
+                let mut snapshot=None;
+                if regular || scan {
                     let filters=settings.interfaces.clone();let reads=system::ResourceReads::from_policy(&settings);
                     let mut collector=std::mem::take(&mut system);
-                    if let Ok((collector,reading))=tokio::task::spawn_blocking(move||{
-                        let sample=collector.collect(stamp,now.into_std(),filters.as_deref(),reads,reporting);(collector,sample)
-                    }).await{sys_window.observe(now.into_std(),&reading,&settings);cached=reading;system=collector;}else{cached=Sample::default();sys_window=crate::windows::SystemWindow::default();}
-                    sys_due=now+Duration::from_secs(sys_interval);
+                    let mut processes=std::mem::take(&mut procs); let interval=settings.process_sample_seconds;
+                    if let Ok((sc,pc,reading,ranks))=tokio::task::spawn_blocking(move||{
+                        let sample=regular.then(||collector.collect(stamp,now.into_std(),filters.as_deref(),reads,reporting));
+                        if scan{processes.scan(std::path::Path::new("/proc"),now.into_std(),interval)}
+                        let ranks=(reporting&&scan).then(||processes.finish());
+                        (collector,processes,sample,ranks)
+                    }).await{system=sc;procs=pc;snapshot=ranks;if let Some(reading)=reading{sys_window.observe(now.into_std(),&reading,&settings);cached=reading;}}
+                    else{cached=Sample::default();sys_window=crate::windows::SystemWindow::default();}
+                    if regular{sys_due=now+Duration::from_secs(sys_interval);}
+                    if scan{proc_due=now+Duration::from_secs(interval);}
                 }
                 if let Some((peak,avg,covered))=summary {
                     // 边界已读过 CPU，下个窗口从这里开始计算采集间隔。
                     cpu_due=due+Duration::from_secs(settings.cpu_sample_seconds);
                     let mut sample=cached.clone();
+                    sample.processes=snapshot;
                     sample.at_ms=stamp;sample.cpu_peak=peak;sample.cpu_avg=avg;sample.cpu_covered_ms=covered;
                     sys_window.finish(&mut sample,&settings);
                     if window_tx.try_send(Window{sample,version:settings.version}).is_err() {eprintln!("上报队列已满，跳过一个周期");}
@@ -216,7 +239,10 @@ async fn poll(conn: std::sync::Arc<Connection>, sender: watch::Sender<Policy>) {
             Ok(policy) => {
                 seconds = policy.poll_seconds;
                 sender.send_if_modified(|current| {
-                    if current.version == policy.version {
+                    // 管控回退到旧版时能力字段会消失，即使策略编号相同也须停止附加排行。
+                    if current.version == policy.version
+                        && current.process_sample_seconds == policy.process_sample_seconds
+                    {
                         return false;
                     }
                     *current = policy;
@@ -243,6 +269,11 @@ async fn report(
     while let Some(w) = windows.recv().await {
         let Window { sample, version } = w;
         host.country_code = country.borrow().clone();
+        // 排行只保存最新窗口，重传旧指标时无需逐窗重复携带进程名。
+        if let Some(last) = samples.last_mut() {
+            let previous: &mut Sample = last;
+            previous.processes = None
+        }
         retain(&mut samples, sample, 24);
         while let Ok(probe) = results.try_recv() {
             retain(&mut probes, probe, 128);

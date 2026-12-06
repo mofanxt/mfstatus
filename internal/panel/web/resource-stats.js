@@ -16,8 +16,18 @@ export function readings(s,key,policy){
 
 }
 export function primary(s,key,policy){return readings(s,key,policy).map(x=>x[2]).find(Number.isFinite)??null}
-export function readingRows(rows,format){
- return h("span",{class:"window-readings"},rows.length?rows.map(([mode,name,v])=>h("span",{"data-stat":mode},h("small",{},name),h("strong",{},Number.isFinite(v)?format(v):"—"))):h("small",{class:"stat-off"},"未启用"));
+// 首页小卡片仅使用真实峰值。平均值、旧版单次采样和缺测均不会代替峰值。
+export function peakRows(s,key,policy){
+ if(!choice(policy,fieldGroup[key]).peak)return [];
+ return [["peak","峰值",key==="cpu"?s?.cpu_peak:s?.stats_version===1?s.stats?.[key]?.peak:null]];
+}
+export function homePeakTotal(nodes,key,highest=false){
+ if(nodes.length&&!nodes.some(n=>choice(n.aggregations,fieldGroup[key]).peak))return [];
+ const values=nodes.filter(n=>n.online&&n.sample_fresh).flatMap(n=>peakRows(n.latest,key,n.aggregations)).map(r=>r[2]).filter(Number.isFinite);
+ return [["peak","峰值",values.length?(highest?Math.max(...values):values.reduce((a,b)=>a+b,0)):nodes.length?null:0]];
+}
+export function readingRows(rows,format,empty="未启用"){
+ return h("span",{class:"window-readings"},rows.length?rows.map(([mode,name,v])=>h("span",{"data-stat":mode},h("small",{},name),h("strong",{},Number.isFinite(v)?format(v):"—"))):h("small",{class:"stat-off"},empty));
 }
 export const pair=(s,key,format,policy)=>readingRows(readings(s,key,policy),format);
 export function totalRows(nodes,key,mean=false){

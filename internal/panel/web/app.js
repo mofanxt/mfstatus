@@ -1,3 +1,4 @@
+import {processPanel} from "./processes.js";
 import {pair,primary,readingRows,totalRows,resourceChart,choice,aggregationFields,aggregationValues} from "./resource-stats.js";
 import {probeStatus,targetStatus,probeCounts} from "./probe-state.js";
 import {icon,resourceSeries,combineProbes} from "./monitor.js";
@@ -333,6 +334,7 @@ function batchDialog() {
 const policyFields=[
   ["cpu_sample_seconds","CPU 采集间隔（秒）",1,1,3600],
   ["system_sample_seconds","其他资源采集间隔（秒）",1,1,3600],
+  ["process_sample_seconds","进程排行采集间隔（秒，0 关闭）",1,0,3600],
   ["task_batch","每批最多派发的探测任务",20,1,64],
   ["probe_concurrency","最多同时探测的目标",15,1,32],
 ];
@@ -451,6 +453,7 @@ function detail(id) {
       stat("已建立 TCP",pair(last,"tcp_established",v=>fixed(v),n.aggregations),"最近一次上报窗口")),
     h("section", {class: "panel"}, panelHeader("资源历史", range)),
     h("div", {class: "chart-grid"}, charts.map(item => item.root)),
+    processPanel(n.id,()=>api(path("nodes",n.id)),state.timezone),
     h("div", {class: "detail-grid"}, h("section", {class: "panel"}, panelHeader("磁盘与挂载点"), mounted),
       h("section", {class: "panel"}, panelHeader("网络接口"), interfaces)));
   api(path("nodes", id, "history") + "?hours=" + state.hours).then(dataset => {

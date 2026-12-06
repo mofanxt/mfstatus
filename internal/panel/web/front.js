@@ -1,5 +1,6 @@
+import {processPanel} from "./processes.js";
 import {nodeStatus,probeStatus,targetStatus,latencyText} from "./probe-state.js";
-import {pair,primary,readingRows,totalRows,resourceChart} from "./resource-stats.js";
+import {pair,primary,readingRows,peakRows,homePeakTotal,resourceChart} from "./resource-stats.js";
 import {h,btn,table,cell,showDialog,notice} from "./forms.js";
 import {clearCharts,plot} from "./charts.js";
 import {resourceCards} from "./resource-cards.js";
@@ -37,9 +38,9 @@ function platform(n){
 }
 function point(n){return h("span",{class:"status-dot "+(n.online?"is-online":"is-offline"),role:"img","aria-label":nodeStatus(n),title:nodeStatus(n)})}
 function statCell(n,name,label,key,format,cl,bar=false,tip=""){
- const s=current(n),v=primary(s,key,n.aggregations);
+ const rows=peakRows(current(n),key,n.aggregations),v=rows[0]?.[2];
  return h("div",{class:"reading "+cl,"data-field":name,title:tip||label+" · 最近上报窗口"},
- h("div",{class:"reading-line"},h("span",{class:"reading-label"},icon(name),label),pair(s,key,format,n.aggregations)),
+ h("div",{class:"reading-line"},h("span",{class:"reading-label"},icon(name),label),readingRows(rows,format,"峰值未启用")),
  bar&&Number.isFinite(v)?h("progress",{max:100,value:Math.max(0,Math.min(100,v)),"aria-label":label}):null);
 }
 function qualityPair(n){
@@ -97,24 +98,25 @@ function map(){
 function nodeSummary(online){
  return h("section",{class:"summary monitor-summary"},h("h2",{},h("i",{class:"summary-icon"},icon("gauge")),"节点情况"),
  h("div",{class:"summary-items"},[[data.nodes.length,"总节点","server","",""],[online.length,"在线节点","circle","positive","online"],[data.nodes.length-online.length,"离线节点","off","negative","offline"]].map(([v,label,k,c,filter])=>btn([h("strong",{class:c},v),h("small",{},icon(k),label)],()=>{ui.online=filter;render();if(data.nodes.length)main.querySelector(".front-controls")?.scrollIntoView({block:"nearest"})},"summary-count",{"aria-label":"查看"+label,title:"点击查看"+label,"aria-pressed":String(ui.online===filter)}))),
- online.length?h("footer",{title:"分别对有对应读数的在线节点取算术平均"},icon("cpu"),"节点均值",h("b",{},"CPU"),readingRows(totalRows(online,"cpu",true),pct),h("b",{},"内存"),readingRows(totalRows(online,"mem",true),pct)):null);
+ online.length?h("footer",{title:"取有新鲜峰值读数的在线节点中的最高值"},icon("cpu"),"节点最高值",h("b",{},"CPU"),readingRows(homePeakTotal(online,"cpu",true),pct,"峰值未启用"),h("b",{},"内存"),readingRows(homePeakTotal(online,"mem",true),pct,"峰值未启用")):null);
 }
 function trafficSummary(online){
- const rx=totalRows(data.nodes,"rx_bps"),tx=totalRows(data.nodes,"tx_bps"),bits=8*Math.max(0,...[...rx,...tx].map(x=>x[2]??0));
+ const rx=homePeakTotal(data.nodes,"rx_bps"),tx=homePeakTotal(data.nodes,"tx_bps"),bits=8*Math.max(0,...[...rx,...tx].map(x=>x[2]??0));
  const scale=!online.length?1e9:[1e6,1e7,1e8,1e9,1e10,1e11].find(x=>x>=bits)||Math.max(bits,1e11);
  const boxes=[[rx,"下载","down","in"],[tx,"上传","up","out"]].map(([rows,label,k,cls])=>{
   const gauge=h("div",{class:"speed-scale"},rows.some(x=>Number.isFinite(x[2]))?h("progress",{value:8*Math.max(0,...rows.map(x=>x[2]??0)),max:scale,"aria-label":label+"速率"}):h("small",{class:"muted"},"无当前读数"),h("small",{},scale>=1e9?num(scale/1e9,0)+"G":num(scale/1e6,0)+"M"));
-  return h("div",{title:label+" · 按各在线节点最近窗口分别求和，峰值可发生在不同时间",class:cls},h("div",{class:"speed-head"},icon(k),readingRows(rows,v=>unit(readingRate(v)))),gauge);
+  return h("div",{title:label+" · 按各在线节点最近窗口分别求和，峰值可发生在不同时间",class:cls},h("div",{class:"speed-head"},icon(k),readingRows(rows,v=>unit(readingRate(v)),"峰值未启用")),gauge);
  });
  return h("section",{class:"summary monitor-summary net-summary"},h("h2",{},h("i",{class:"summary-icon"},icon("net")),"网络情况"),h("div",{class:"summary-items"},boxes),
- online.length?h("footer",{},icon("pulse"),"实时带宽",h("b",{},online.length+" 个在线节点"),h("i",{},"·"),"更新于 "+stamp(data.now_ms)):null);
+ online.length?h("footer",{},icon("pulse"),"节点峰值合计",h("b",{},online.length+" 个在线节点"),h("i",{},"·"),"更新于 "+stamp(data.now_ms)):null);
 
 }
 function home(){
  const ns=data.nodes,online=ns.filter(n=>n.online),regions=new Map();for(const n of ns)if(n.country){const c=regions.get(n.country)||[0,0];c[0]++;if(n.online)c[1]++;regions.set(n.country,c)}
  if(!ns.length){main.replaceChildren(h("div",{class:"front-overview empty-overview"},nodeSummary([]),trafficSummary([]),map()),
  h("p",{class:"regions-empty"},icon("globe"),"暂无可展示的地区数据"),h("div",{class:"nodes-empty"},h("strong",{},"暂无节点"),h("p",{},"站长尚未添加或公开节点")));return}
- const metrics=n=>{const s=current(n),lat=combineProbes(probesFor(n,chooseCardTargets(n))),loss=combineProbes(probesFor(n,chooseCardTargets(n,"loss")));return {up:s?.uptime,lat:lat.latency,loss:loss.loss,cpu:primary(s,"cpu",n.aggregations),mem:primary(s,"mem",n.aggregations),disk:primary(s,"disk_percent",n.aggregations),rx:primary(s,"rx_bps",n.aggregations),tx:primary(s,"tx_bps",n.aggregations)}[ui.sort]};
+ const sortValue=ui.view==="cards"?(s,key,policy)=>peakRows(s,key,policy)[0]?.[2]??null:primary;
+ const metrics=n=>{const s=current(n),lat=combineProbes(probesFor(n,chooseCardTargets(n))),loss=combineProbes(probesFor(n,chooseCardTargets(n,"loss")));return {up:s?.uptime,lat:lat.latency,loss:loss.loss,cpu:sortValue(s,"cpu",n.aggregations),mem:sortValue(s,"mem",n.aggregations),disk:sortValue(s,"disk_percent",n.aggregations),rx:sortValue(s,"rx_bps",n.aggregations),tx:sortValue(s,"tx_bps",n.aggregations)}[ui.sort]};
  let all=ns.slice();
  if(ui.sort!=="default"){
   if(ui.live||!stable.length){
@@ -123,7 +125,7 @@ function home(){
   }else{const rank=new Map(stable.map((k,i)=>[k,i]));all.sort((a,b)=>(rank.get(a.id)??1e9)-(rank.get(b.id)??1e9))}
  }else if(ui.direction==="asc"){all.reverse()}
  const rows=all.filter(n=>(!ui.country||n.country===ui.country)&&(!ui.group||(n.group||"未分组")===ui.group)&&(!ui.online||(n.online?"online":"offline")===ui.online));
- const pref=(k,v)=>{ui[k]=v;remember();render()};
+ const pref=(k,v)=>{if(k==="view"&&ui[k]!==v)stable=[];ui[k]=v;remember();render()};
  const setSort=k=>{ui.direction=ui.sort===k?(ui.direction==="asc"?"desc":"asc"):(k==="name"||k==="lat"?"asc":"desc");ui.sort=k;stable=[];remember();render()};
  const press=(key,label,ic,action,selected)=>chips([icon(ic),label],action,selected,{"aria-label":key,title:key});
  const groups=[...new Set(ns.map(n=>n.group||"未分组"))];
@@ -165,10 +167,8 @@ function drawBox(box,ds,source,options={}){
  plot(box.chart,dataset,series,{format,max,timezone:data.timezone,label:title,empty,source,...options});
 }
 function failBoxes(boxes,err){if(err.name==="AbortError")return;for(const b of boxes)if(b.chart.isConnected)b.chart.replaceChildren(blank(err.message))}
-function hardwareDetails(n,signal){
+function hardwareDetails(n,signal,get){
  // 设备名和挂载路径沿用后台权限，打开时才读取最新上报。
- let request=null;
- const get=()=>request||(request=history("/api/nodes/"+encodeURIComponent(n.id),signal));
  const make=(key,title,ic,columns,toRows)=>{
    const path=n.id+"/"+key,body=h("div",{class:"device-body"});
    const box=h("details",{class:"panel device-panel",open:hardwareOpen.has(path)},h("summary",{},icon(ic),title,icon("chevron")),body);
@@ -213,7 +213,9 @@ function detail(n,tab,signal){
    else if(k==="net"||k==="tcp")def=[k==="net"?"带宽监控":"TCP 连接数",...def.slice(1)];
    return chartBox(def,k,labels[k]);
  });
- main.replaceChildren(header,...nodeNote(n),cards.root,toolbar,h("div",{class:"resource-grid stat-charts"},boxes.map(b=>b.panel)),...(data.logged_in?[hardwareDetails(n,signal)]:[]));
+ let request=null;
+ const getPrivate=()=>request||(request=history("/api/nodes/"+encodeURIComponent(n.id)+"?sample="+(n.latest?.at_ms||0),signal));
+ main.replaceChildren(header,...nodeNote(n),cards.root,toolbar,h("div",{class:"resource-grid stat-charts"},boxes.map(b=>b.panel)),...(data.logged_in?[processPanel(n.id,getPrivate,data.timezone),hardwareDetails(n,signal,getPrivate)]:[]));
  history(nodeHistory(n.id,range||1),signal).then(ds=>{if(signal.aborted)return;cards.update(ds);const from=ds.to_ms-600000,shown=range?ds:{...ds,from_ms:from,points:ds.points.filter(p=>p.at_ms>=from)};
    boxes.forEach(b=>drawBox(b,shown,n.id))}).catch(err=>failBoxes(boxes,err));
 }

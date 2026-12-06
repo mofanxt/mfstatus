@@ -1,5 +1,6 @@
 mod cpu;
 mod model;
+mod processes;
 mod runner;
 mod system;
 mod windows;

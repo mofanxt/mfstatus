@@ -83,6 +83,13 @@ func normalizeNode(p *model.NodeSettings) error {
 	if p.SystemSampleSeconds == 0 {
 		p.SystemSampleSeconds = model.DefaultSampleSeconds
 	}
+	if p.ProcessSampleSeconds == nil {
+		seconds := model.DefaultSampleSeconds
+		p.ProcessSampleSeconds = &seconds
+	}
+	if *p.ProcessSampleSeconds < 0 || *p.ProcessSampleSeconds > p.ReportSeconds {
+		return invalid("进程采集间隔应为 0（关闭）或 1 秒至当前上报周期")
+	}
 	if p.TaskBatch == 0 {
 		p.TaskBatch = 20
 	}
@@ -218,7 +225,12 @@ func (s *store) nodes(ctx context.Context, id string, now time.Time) ([]model.No
 		return nil, err
 	}
 	defer tx.Rollback()
-	query := "SELECT id,group_id,settings,config_version,applied_version,last_seen_ms,host,latest FROM nodes"
+	latestCol := "latest"
+	if id == "" {
+		// 首页和后台总览轮询所有节点。只在已认证的单节点详情中读取进程榜。
+		latestCol = "json_remove(latest,'$.processes')"
+	}
+	query := "SELECT id,group_id,settings,config_version,applied_version,last_seen_ms,host," + latestCol + " FROM nodes"
 	var args []any
 	if id != "" {
 		query += " WHERE id=?"
@@ -252,6 +264,9 @@ func (s *store) nodes(ctx context.Context, id string, now time.Time) ([]model.No
 		n.GroupID = group
 		if err := normalizeNode(&n.NodeSettings); err != nil {
 			return nil, err
+		}
+		if n.Latest != nil && *n.ProcessSampleSeconds == 0 {
+			n.Latest.Processes = nil
 		}
 		ttl := int64(max(90, n.ReportSeconds*3)) * 1000
 		n.Online = n.Enabled && n.LastSeenMS > 0 && now.UnixMilli()-n.LastSeenMS <= ttl

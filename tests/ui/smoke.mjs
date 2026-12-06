@@ -47,10 +47,7 @@ try{
     const n=status.nodes.find(n=>n.id===card.id),s=n.sample_fresh?n.latest:null;
     for(const [name,key,group,fmt] of [["cpu","cpu","cpu",v=>ratio(v,2)],["mem","mem","memory",v=>ratio(v,2)],["disk","disk_percent","storage",v=>ratio(v,1)],["swap","swap","swap",pct],["down","rx_bps","bandwidth",speed],["up","tx_bps","bandwidth",speed],["read","disk_read_bps","disk_io",io],["write","disk_write_bps","disk_io",io]]){
       const flags=n.aggregations[group],observed=key==="cpu"?{peak:s?.cpu_peak,average:s?.cpu_avg}:s?.stats?.[key],expected={};
-      if(flags.peak||flags.average){
-        if(s&&s.stats_version!==1&&key!=="cpu")expected.legacy=fmt(s[key]);
-        else {const selected=["peak","average"].filter(m=>flags[m]),observedModes=selected.filter(m=>Number.isFinite(observed?.[m]));for(const mode of (s&&s.stats_version!==1&&observedModes.length?observedModes:selected))expected[mode]=fmt(observed?.[mode])}
-      }
+      if(flags.peak)expected.peak=fmt(key==="cpu"||s?.stats_version===1?observed?.peak:null);
       assert.deepEqual(card.fields[name],expected,name);
     }
     const ts=status.targets.filter(t=>t.node_ids.includes(n.id));
@@ -59,6 +56,13 @@ try{
     const missing=!ts.length?"暂无":!n.enabled?"停用":!n.last_seen_ms?"待接入":!n.online?"节点离线":recent.length===ts.length?"数据过期":recent.length?"无当前数据":"待采样";
     let sent=0,ok=0,weighted=0;for(const r of samples){sent+=r.sent;ok+=r.ok;if(r.ok)weighted+=r.ok*r.mean_ms}
     assert.equal(card.fields.latency,ok?number(weighted/ok,0)+" ms":sent?"不可用":missing);assert.equal(card.fields.loss,sent?pct((sent-ok)*100/sent):missing);assert.deepEqual(card.strips,[24,24]);
+  }
+  assert.equal(await page.locator('.monitor-card [data-stat="average"],.monitor-summary [data-stat="average"],.monitor-card [data-stat="legacy"]').count(),0);
+  for(const [i,key] of ["rx_bps","tx_bps"].entries()){
+    const peaks=status.nodes.filter(n=>n.online&&n.sample_fresh&&n.aggregations.bandwidth.peak&&n.latest?.stats_version===1).map(n=>n.latest.stats?.[key]?.peak).filter(Number.isFinite);
+    const box=page.locator(".net-summary .speed-head").nth(i);
+    if(status.nodes.some(n=>n.aggregations.bandwidth.peak))assert.equal((await box.locator('[data-stat="peak"] strong').textContent()).trim().replace(/\s+/g," "),speed(peaks.length?peaks.reduce((a,b)=>a+b,0):null));
+    else assert.match(await box.innerText(),/峰值未启用/);
   }
   const first=page.locator(".monitor-card").first(),cardRect=await first.boundingBox();
   const chosen=status.nodes.find(n=>n.name===process.env.MFSTATUS_VERIFY_NODE)||status.nodes[0];

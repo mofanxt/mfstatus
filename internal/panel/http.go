@@ -133,7 +133,7 @@ func (s *Server) routes() http.Handler {
 	m.HandleFunc("GET /assets/{file}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")
 		switch name {
-		case "app.js", "front.js", "monitor.js", "probe-state.js", "front.css", "login.js", "quality.js", "resource-cards.js", "resource-stats.js", "node-network.js", "theme.js", "land.json", "country.js", "charts.js", "chart-readout.js", "forms.js", "style.css", "favicon.png":
+		case "app.js", "front.js", "monitor.js", "processes.js", "probe-state.js", "front.css", "login.js", "quality.js", "resource-cards.js", "resource-stats.js", "node-network.js", "theme.js", "land.json", "country.js", "charts.js", "chart-readout.js", "forms.js", "style.css", "favicon.png":
 			http.ServeFileFS(w, r, static, name)
 		default:
 			http.NotFound(w, r)
@@ -467,6 +467,7 @@ func (s *Server) rotateToken(w http.ResponseWriter, r *http.Request) {
 }
 
 type settingsUpdate struct {
+	Process      *int                         `json:"process_sample_seconds"`
 	Aggregations map[string]model.Aggregation `json:"aggregations"`
 	CPU          *int                         `json:"cpu_sample_seconds"`
 	System       *int                         `json:"system_sample_seconds"`
@@ -488,7 +489,7 @@ func (s *Server) batchSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *store) updateSettings(ctx context.Context, form settingsUpdate) (int, error) {
-	if len(form.IDs) == 0 || len(form.IDs) > 256 || (len(form.Aggregations) == 0 && form.Report == nil && form.Poll == nil && form.CPUMode == nil && form.CPU == nil && form.System == nil && form.Batch == nil && form.Concurrency == nil) {
+	if len(form.IDs) == 0 || len(form.IDs) > 256 || (len(form.Aggregations) == 0 && form.Report == nil && form.Poll == nil && form.CPUMode == nil && form.CPU == nil && form.System == nil && form.Process == nil && form.Batch == nil && form.Concurrency == nil) {
 		return 0, invalid("须选择节点并填写至少一项设置")
 	}
 	if form.CPUMode != nil && *form.CPUMode != model.CPUModePeak && *form.CPUMode != model.CPUModeAverage {
@@ -527,7 +528,7 @@ func (s *store) updateSettings(ctx context.Context, form settingsUpdate) (int, e
 			return 0, err
 		}
 		old, _ := json.Marshal(p)
-		for dst, src := range map[*int]*int{&p.ReportSeconds: form.Report, &p.PollSeconds: form.Poll, &p.CPUSampleSeconds: form.CPU, &p.SystemSampleSeconds: form.System, &p.TaskBatch: form.Batch, &p.ProbeConcurrency: form.Concurrency} {
+		for dst, src := range map[*int]*int{&p.ReportSeconds: form.Report, &p.PollSeconds: form.Poll, &p.CPUSampleSeconds: form.CPU, &p.SystemSampleSeconds: form.System, p.ProcessSampleSeconds: form.Process, &p.TaskBatch: form.Batch, &p.ProbeConcurrency: form.Concurrency} {
 			if src != nil {
 				*dst = *src
 			}

@@ -89,6 +89,7 @@ func (s *Server) frontOverview(w http.ResponseWriter, r *http.Request) {
 			v := *n.Latest
 			disk = summarizeVolumes(v.Volumes)
 			v.DiskPercent, v.RootPercent = disk.Percent, disk.RootPercent
+			v.Processes = nil
 			v.Interfaces = nil
 			v.Volumes = nil
 			v.RxBytes = 0

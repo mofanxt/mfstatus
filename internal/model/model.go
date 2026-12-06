@@ -16,23 +16,24 @@ type Group struct {
 }
 
 type NodeSettings struct {
-	Aggregations        map[string]Aggregation `json:"aggregations,omitempty"`
-	LocationIP          string                 `json:"location_ip"`
-	Public              bool                   `json:"public"`
-	CountryOverride     string                 `json:"country_override"`
-	Name                string                 `json:"name"`
-	GroupID             *int64                 `json:"group_id"`
-	Note                string                 `json:"note"`
-	Enabled             bool                   `json:"enabled"`
-	ReportSeconds       int                    `json:"report_seconds"`
-	PollSeconds         int                    `json:"poll_seconds"`
-	Interfaces          []string               `json:"interfaces"`
-	CPUMode             string                 `json:"cpu_mode"`
-	CPUSampleSeconds    int                    `json:"cpu_sample_seconds"`
-	SystemSampleSeconds int                    `json:"system_sample_seconds"`
-	TaskBatch           int                    `json:"task_batch"`
-	ProbeConcurrency    int                    `json:"probe_concurrency"`
-	SortOrder           int                    `json:"sort_order"`
+	ProcessSampleSeconds *int                   `json:"process_sample_seconds"`
+	Aggregations         map[string]Aggregation `json:"aggregations,omitempty"`
+	LocationIP           string                 `json:"location_ip"`
+	Public               bool                   `json:"public"`
+	CountryOverride      string                 `json:"country_override"`
+	Name                 string                 `json:"name"`
+	GroupID              *int64                 `json:"group_id"`
+	Note                 string                 `json:"note"`
+	Enabled              bool                   `json:"enabled"`
+	ReportSeconds        int                    `json:"report_seconds"`
+	PollSeconds          int                    `json:"poll_seconds"`
+	Interfaces           []string               `json:"interfaces"`
+	CPUMode              string                 `json:"cpu_mode"`
+	CPUSampleSeconds     int                    `json:"cpu_sample_seconds"`
+	SystemSampleSeconds  int                    `json:"system_sample_seconds"`
+	TaskBatch            int                    `json:"task_batch"`
+	ProbeConcurrency     int                    `json:"probe_concurrency"`
+	SortOrder            int                    `json:"sort_order"`
 }
 
 type Node struct {
@@ -75,7 +76,25 @@ type Interface struct {
 	Selected  bool   `json:"selected"`
 }
 
+// 进程排行仅属于节点最新快照，不进入资源历史或公开接口。
+type Process struct {
+	PID        int64    `json:"pid"`
+	StartTicks int64    `json:"start_ticks"`
+	Name       string   `json:"name"`
+	State      string   `json:"state"`
+	Threads    int      `json:"threads"`
+	Gone       bool     `json:"gone"`
+	CPUPeak    *float64 `json:"cpu_peak"`
+	CPUAvg     *float64 `json:"cpu_avg"`
+	RSSPeak    int64    `json:"rss_peak"`
+	RSSAvg     *int64   `json:"rss_avg"`
+}
+type Processes struct {
+	Visible int       `json:"visible"`
+	Rows    []Process `json:"rows"`
+}
 type Sample struct {
+	Processes      *Processes            `json:"processes,omitempty"`
 	StatsVersion   int                   `json:"stats_version,omitempty"`
 	Stats          map[string]WindowStat `json:"stats,omitempty"`
 	DiskPercent    *float64              `json:"disk_percent,omitempty"`
@@ -145,11 +164,12 @@ type Probe struct {
 }
 
 type Policy struct {
-	Aggregations        map[string]Aggregation `json:"aggregations,omitempty"`
-	CPUSampleSeconds    int                    `json:"cpu_sample_seconds"`
-	SystemSampleSeconds int                    `json:"system_sample_seconds"`
-	TaskBatch           int                    `json:"task_batch"`
-	ProbeConcurrency    int                    `json:"probe_concurrency"`
+	ProcessSampleSeconds int                    `json:"process_sample_seconds"`
+	Aggregations         map[string]Aggregation `json:"aggregations,omitempty"`
+	CPUSampleSeconds     int                    `json:"cpu_sample_seconds"`
+	SystemSampleSeconds  int                    `json:"system_sample_seconds"`
+	TaskBatch            int                    `json:"task_batch"`
+	ProbeConcurrency     int                    `json:"probe_concurrency"`
 
 	Version       int64    `json:"version"`
 	ReportSeconds int      `json:"report_seconds"`

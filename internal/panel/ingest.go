@@ -56,7 +56,7 @@ func (s *store) policy(ctx context.Context, id, token string) (model.Policy, err
 		return model.Policy{}, err
 	}
 	return model.Policy{Aggregations: p.Aggregations, Version: version, ReportSeconds: p.ReportSeconds, PollSeconds: p.PollSeconds,
-		CPUSampleSeconds: p.CPUSampleSeconds, SystemSampleSeconds: p.SystemSampleSeconds, TaskBatch: p.TaskBatch, ProbeConcurrency: p.ProbeConcurrency, Interfaces: p.Interfaces, CPUMode: p.CPUMode, Targets: targets}, tx.Commit()
+		ProcessSampleSeconds: *p.ProcessSampleSeconds, CPUSampleSeconds: p.CPUSampleSeconds, SystemSampleSeconds: p.SystemSampleSeconds, TaskBatch: p.TaskBatch, ProbeConcurrency: p.ProbeConcurrency, Interfaces: p.Interfaces, CPUMode: p.CPUMode, Targets: targets}, tx.Commit()
 }
 
 func between(value *float64, lo, hi float64) bool {
@@ -64,7 +64,7 @@ func between(value *float64, lo, hi float64) bool {
 }
 
 func validSample(s model.Sample) bool {
-	if !validWindowStats(s) || s.AtMS <= 0 || s.SystemAtMS < 0 || s.SystemAtMS > s.AtMS+1000 || s.CPUCoveredMS < 0 || s.CPUCoveredMS > 3700_000 ||
+	if !validProcesses(s.Processes) || !validWindowStats(s) || s.AtMS <= 0 || s.SystemAtMS < 0 || s.SystemAtMS > s.AtMS+1000 || s.CPUCoveredMS < 0 || s.CPUCoveredMS > 3700_000 ||
 		s.RxBytes < 0 || s.TxBytes < 0 || s.RxBytes > 1<<45 || s.TxBytes > 1<<45 ||
 		len(s.Volumes) > 32 || len(s.Interfaces) > 64 ||
 		(s.CPUAvg == nil && s.CPUPeak == nil) != (s.CPUCoveredMS == 0) {
@@ -204,6 +204,9 @@ func (s *store) report(ctx context.Context, id, token string, r model.Report, no
 		return err
 	}
 	if latest != nil {
+		if *cfg.ProcessSampleSeconds == 0 {
+			latest.Processes = nil
+		}
 		if s.countries != nil {
 			if ip, e := netip.ParseAddr(cfg.LocationIP); e == nil {
 				if code := s.countries.lookup(ip); code != "" {
