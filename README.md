@@ -30,7 +30,7 @@ docker compose -f deploy/compose.yaml up -d
 ssh -N -L 18088:127.0.0.1:18088 管控主机
 ```
 
-访问 [本地控制台](http://127.0.0.1:18088)。首次登录使用上面生成的管理员密码。该示例适合 SSH 隧道下的管理和验收。需要跨主机 Agent 接入时，将容器接到已有 HTTPS 反向代理，保留上游的请求 Host。此时去掉 `-dev-http`，监听代理可访问的容器地址，Agent 使用该 HTTPS URL。节点心跳和策略分别走 `/api/agent/report` 和 `/api/agent/policy`。
+访问 [本地控制台](http://127.0.0.1:18088)。首次登录使用上面生成的管理员密码。该示例适合 SSH 隧道下的管理和验收。跨主机 Agent 接入和浏览器管理可以通过已有的 HTTPS 反向代理。将 `MFSTATUS_PROXY_NETWORK` 设为代理所在的 Docker 网络，再执行 `docker compose -f deploy/compose.https.yaml up -d`（从回环模式切换时沿用同一 Compose 项目、数据目录及密码文件）。将 HTTPS 域名的请求转发到 `http://mfstatus:8080`，保留客户端请求的 `Host`，并让该域名使用有效证书。Agent 使用这个 HTTPS URL。上报和策略分别走 `/api/agent/report` 和 `/api/agent/policy`，反代需要透传 Agent 的认证请求头。
 
 数据保存在挂载的 `data/mfstatus.sqlite`，停机备份数据目录可以同时保存 SQLite 的 WAL 状态。保留天数可用 `-metric-days` 和 `-probe-days` 修改，默认 31 天和 14 天。流量日累计独立保留，删除历史曲线采样不会改变本期用量。账期缺省使用 Asia/Taipei，重置日超出当月天数时使用月末。流量增量按采样结束时刻计入账期。
 

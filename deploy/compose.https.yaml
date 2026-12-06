@@ -1,0 +1,30 @@
+services:
+  mfstatus:
+    image: ${MFSTATUS_IMAGE:-mfstatus:local}
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - -listen
+      - 0.0.0.0:8080
+      - -db
+      - /data/mfstatus.sqlite
+      - -password-file
+      - /run/secrets/mfstatus-admin
+    ports:
+      - 127.0.0.1:18088:8080
+    networks:
+      proxy:
+        aliases:
+          - mfstatus
+    volumes:
+      - ./data:/data
+      - ./secrets/admin-password:/run/secrets/mfstatus-admin:ro
+
+networks:
+  proxy:
+    external: true
+    name: ${MFSTATUS_PROXY_NETWORK:?设置反向代理所在的 Docker 网络}
