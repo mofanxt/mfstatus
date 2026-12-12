@@ -19,16 +19,19 @@ try{
  const page=await context.newPage();
  page.on("pageerror",e=>errors.push(String(e)));
  page.on("console",m=>{if(m.type()==="error")errors.push(m.text())});
+ // 正式面板持续上报：把页面收到的第一份状态固定下来，读数与断言使用同一份数据。
+ let frozen=null;
+ await page.route(u=>u.pathname==="/api/status",async route=>{if(!frozen){const r=await route.fetch();frozen=await r.json()}await route.fulfill({json:frozen})});
  await page.goto(base+"/login");
  await page.fill("input[name=password]",password);
  await Promise.all([page.waitForURL(u=>!u.pathname.startsWith("/login")),page.click("button[type=submit]")]);
- const status=await page.evaluate(async()=>(await fetch("/api/status")).json());
+ await page.goto(base+"/#home");await page.reload();await page.waitForSelector(".traffic-summary");
+ const status=frozen;
  const nodes=status.nodes;
  assert.ok(nodes.length>0,"没有可见节点");
  for(const n of nodes)assert.ok(n.traffic?.today&&n.traffic?.month&&n.traffic.reset_day>=1,"节点缺少流量汇总："+n.name);
 
  // 首页概览：今日、本月合计。
- await page.goto(base+"/#home");await page.waitForSelector(".traffic-summary");
  const sum=k=>nodes.reduce((a,n)=>({rx:a.rx+(n.traffic[k].rx||0),tx:a.tx+(n.traffic[k].tx||0)}),{rx:0,tx:0});
  const boxes=await page.locator(".traffic-summary .traffic-box strong").allTextContents();
  assert.deepEqual(boxes.map(clean),[fmt(total(sum("today"))),fmt(total(sum("month")))]);
@@ -53,9 +56,11 @@ try{
 
  // 节点详情：统计块、周期表与柱状图读数。
  const n=nodes[0];
- const history=await page.evaluate(async id=>(await fetch("/api/status/nodes/"+id+"/traffic?days=31")).json(),n.id);
+ const trafficResponse=page.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==="/api/status/nodes/"+n.id+"/traffic"&&u.searchParams.get("days")==="31"});
+ await page.goto(base+"/#node/"+n.id);
+ const history=await (await trafficResponse).json();
  assert.equal(history.days.length,31);assert.equal(history.cycles.length,12);
- await page.goto(base+"/#node/"+n.id);await page.waitForSelector(".traffic-tiles");
+ await page.waitForSelector(".traffic-tiles");
  const tiles=(await page.locator(".traffic-tile strong").allTextContents()).map(clean);
  assert.equal(tiles[0],fmt(total(history.summary.today)));assert.equal(tiles[1],fmt(total(history.summary.yesterday)));assert.equal(tiles[2],fmt(total(history.summary.month)));
  const cycleTotals=(await page.locator(".traffic-cycles tbody tr td:nth-child(4)").allTextContents()).map(clean);
