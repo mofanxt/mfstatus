@@ -261,13 +261,18 @@ type latestProbe struct {
 	FreshForMS int64 `json:"fresh_for_ms"`
 }
 
-func (s *store) latestProbes(ctx context.Context) ([]latestProbe, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.target_id,p.node_id,p.revision,p.at_ms,p.sent,p.ok,p.mean_ms,p.min_ms,p.max_ms,p.jitter_ms,
+// 每条分配线路取最新一轮。CROSS JOIN 固定连接顺序：先遍历分配线路，再按主键查探测表。
+// 没有 ANALYZE 统计时，SQLite 3.54 会把普通 JOIN 规划成全表扫描探测记录并逐行执行子查询，
+// 14 天约百万行时单次请求需数秒。
+const latestProbesSQL = `SELECT p.target_id,p.node_id,p.revision,p.at_ms,p.sent,p.ok,p.mean_ms,p.min_ms,p.max_ms,p.jitter_ms,
       coalesce(json_extract(n.settings,'$.report_seconds'),30), coalesce(json_extract(t.settings,'$.interval_seconds'),60),
       coalesce(json_extract(t.settings,'$.attempts'),8), coalesce(json_extract(t.settings,'$.attempt_gap_ms'),200), coalesce(json_extract(t.settings,'$.timeout_ms'),5000)
       FROM assignments a JOIN targets t ON a.target_id=t.id JOIN nodes n ON n.id=a.node_id
-	  JOIN probes p ON p.target_id=a.target_id AND p.node_id=a.node_id AND p.revision=t.revision
-	    AND p.at_ms=(SELECT max(b.at_ms) FROM probes b WHERE b.target_id=a.target_id AND b.node_id=a.node_id AND b.revision=t.revision)`)
+	  CROSS JOIN probes p ON p.target_id=a.target_id AND p.node_id=a.node_id AND p.revision=t.revision
+	    AND p.at_ms=(SELECT max(b.at_ms) FROM probes b WHERE b.target_id=a.target_id AND b.node_id=a.node_id AND b.revision=t.revision)`
+
+func (s *store) latestProbes(ctx context.Context) ([]latestProbe, error) {
+	rows, err := s.db.QueryContext(ctx, latestProbesSQL)
 	if err != nil {
 		return nil, err
 	}
