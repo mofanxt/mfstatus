@@ -99,6 +99,12 @@ func normalizeNode(p *model.NodeSettings) error {
 	if p.CPUSampleSeconds < 1 || p.CPUSampleSeconds > p.ReportSeconds || p.SystemSampleSeconds < 1 || p.SystemSampleSeconds > p.ReportSeconds {
 		return invalid("CPU 与常规指标的采集间隔应为 1 秒至当前上报周期")
 	}
+	if p.TrafficResetDay == 0 {
+		p.TrafficResetDay = 1
+	}
+	if p.TrafficResetDay < 1 || p.TrafficResetDay > 31 {
+		return invalid("流量重置日须为 1 至 31")
+	}
 	if p.TaskBatch < 1 || p.TaskBatch > 64 || p.ProbeConcurrency < 1 || p.ProbeConcurrency > 32 || p.SortOrder < 0 {
 		return invalid("每批任务、并发或排序超出范围")
 	}

@@ -31,7 +31,7 @@ func TestRememberedAdminSession(t *testing.T) {
 	}
 	defer func() { app.Close() }()
 	var version, id int
-	if err = app.store.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+	if err = app.store.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
 		t.Fatal("会话迁移失败", err)
 	}
 	if err = app.store.db.QueryRow("SELECT id FROM node_groups WHERE name='旧分组'").Scan(&id); err != nil || id != 85 {

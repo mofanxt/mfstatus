@@ -1,7 +1,8 @@
 import {processPanel} from "./processes.js";
 import {pair,primary,readingRows,totalRows,resourceChart,choice,aggregationFields,aggregationValues} from "./resource-stats.js";
 import {probeStatus,targetStatus,probeCounts} from "./probe-state.js";
-import {icon,resourceSeries,combineProbes} from "./monitor.js";
+import {icon,resourceSeries,combineProbes,bytes as binaryBytes,readingRate} from "./monitor.js";
+import {trafficPanel,trafficCell,trafficTotals,trafficBytes,trafficTotal,cycleLabel} from "./traffic.js";
 import {region,flag} from "./country.js";
 import {h, btn, field, toggle, fieldset, showDialog, table, cell, notice, integer} from "./forms.js";
 import {plot, clearCharts} from "./charts.js";
@@ -10,7 +11,7 @@ const main = document.querySelector("#main");
 const topbar = document.querySelector("#topbar");
 const modal = document.querySelector("#modal");
 const state = {
-  nodes: [], groups: [], now_ms: 0, timezone: "Asia/Taipei", hours: 1, probeHours: 1,
+  nodes: [], groups: [], traffic: {}, now_ms: 0, timezone: "Asia/Taipei", hours: 1, probeHours: 1,
   group: "", search: "", selected: new Set(), focus: "", probeSource: "", targetSearch: "", targetRegion: "", targetState: "", targetOperator: "", targetSort: "", targetDir: 1, targetPage: 1, targetPageSize: 20, dashboardMetric: "cpu",
 };
 const percent = n => Number.isFinite(n) ? n.toFixed(n === 0 || n === 100 ? 0 : 1) + "%" : "—";
@@ -29,25 +30,9 @@ const cpuModeText = mode => [mode.peak&&"峰值",mode.average&&"平均值"].filt
 let refreshing = false;
 let loggedIn = false;
 
-function bytes(n) {
-  if (!Number.isFinite(n)) return "—";
-  let value = n;
-  for (const label of ["B", "KB", "MB", "GB", "TB", "PB"]) {
-    if (value < 1000 || label === "PB") {
-      return value.toFixed(value < 10 && label !== "B" ? 2 : value < 100 && label !== "B" ? 1 : 0) + " " + label;
-    }
-    value /= 1000;
-  }
-}
-
-function rate(n) {
-  if (!Number.isFinite(n)) return "—";
-  let value = n * 8;
-  for (const label of ["b/s", "Kb/s", "Mb/s", "Gb/s", "Tb/s"]) {
-    if (value < 1000 || label === "Tb/s") return value.toFixed(value < 10 && label !== "b/s" ? 1 : 0) + " " + label;
-    value /= 1000;
-  }
-}
+// 与前台一致：容量使用 GiB 等二进制单位，速率使用 Mbps。
+const bytes = binaryBytes;
+const rate = readingRate;
 
 async function api(url, method = "GET", data) {
   const response = await fetch(url, {
@@ -209,7 +194,8 @@ function dashboard() {
     stats(stat("在线节点", live.length + " / " + state.nodes.length, "按最近一次上报判定", "good"),
       stat("最高 CPU 使用率节点", peaks[0]?pair(peaks[0].latest,"cpu",percent,peaks[0].aggregations):"—", peaks[0]?.name||"当前没有有效采样","peak"),
       stat("当前下载",readingRows(totalRows(state.nodes,"rx_bps"),rate),"在线节点各自窗口的读数之和"),
-      stat("当前上传",readingRows(totalRows(state.nodes,"tx_bps"),rate),"在线节点各自窗口的读数之和")),
+      stat("当前上传",readingRows(totalRows(state.nodes,"tx_bps"),rate),"在线节点各自窗口的读数之和"),
+      trafficStat()),
     h("div", {class: "dashboard-grid"}, trend.root, watch),
     h("section", {class: "panel"}, panelHeader("节点状态", h("a", {href: "#nodes", class: "button"}, "管理节点")),
       nodeTable(state.nodes, false)),
@@ -231,6 +217,12 @@ function dashboard() {
   }).catch(()=>paintWatch(alerts,false,true));
 }
 
+function withTraffic(nodes){return nodes.map(n=>({...n,traffic:state.traffic?.[n.id]}))}
+function trafficStat(){
+  const t=trafficTotals(withTraffic(state.nodes));
+  return stat("今日流量",trafficBytes(trafficTotal(t.today)),"本月 "+trafficBytes(trafficTotal(t.month))+(t.cycle?" · "+cycleLabel(t.cycle):" · 按各节点重置日"),"traffic");
+}
+
 function nodeTable(nodes, manage) {
   const selected = state.selected;
   const headers = [manage ? h("input", {type: "checkbox", "aria-label": "选中当前筛选节点",
@@ -238,7 +230,7 @@ function nodeTable(nodes, manage) {
       for (const n of nodes) e.target.checked ? selected.add(n.id) : selected.delete(n.id);
       updateNodeRows();
     }}) : null,
-    "节点 / 分组", "状态", "CPU 使用率", "内存", "下载", "上传", manage ? "操作" : "上次上报"].filter(Boolean);
+    "节点 / 分组", "状态", "CPU 使用率", "内存", "下载", "上传", "今日流量", "本月流量", manage ? "操作" : "上次上报"].filter(Boolean);
   const rows = nodes.map(n => {
     const value = active(n);
     return h("tr", {},
@@ -251,6 +243,7 @@ function nodeTable(nodes, manage) {
       cell([nodeLink(n), h("small", {}, groupName(n))]),
       cell(nodeState(n)), cell(pair(value,"cpu",percent,n.aggregations),"numeric"),
       cell(pair(value,"mem",percent,n.aggregations)), cell(pair(value,"rx_bps",rate,n.aggregations),"numeric"), cell(pair(value,"tx_bps",rate,n.aggregations),"numeric"),
+      cell(trafficCell(state.traffic?.[n.id]?.today),"numeric"),cell(trafficCell(state.traffic?.[n.id]?.month),"numeric"),
       manage ? cell(h("div",{class:"actions"},btn("编辑", () => nodeForm(n), "small"),btn("安装",()=>installDialog(n.id),"small",{disabled:!n.enabled}))) : cell(shortTime(n.last_seen_ms), "numeric"));
   });
   return table(headers, rows, manage && state.nodes.length ? "没有匹配的节点" : "还没有节点。添加节点后即可连接 Agent。");
@@ -363,8 +356,9 @@ function nodeForm(n) {
     fieldset("上报与接口",
       field("监控上报（秒）", "report_seconds", {value: n?.report_seconds ?? 30, type: "number", min: 10, max: 3600, required: true}),
       field("任务轮询（秒）", "poll_seconds", {value: n?.poll_seconds ?? 60, type: "number", min: 10, max: 3600, required: true}),
-      field("网速接口（逗号分隔）", "interfaces", {value: n?.interfaces?.join(", ") || "", placeholder: "自动选择默认路由接口"})),
-    h("p",{class:"note"},"CPU 和其他资源在本机分别采集，默认每秒一次。监控上报单独设置，默认每 30 秒上传一个窗口。"),
+      field("网速接口（逗号分隔）", "interfaces", {value: n?.interfaces?.join(", ") || "", placeholder: "自动选择默认路由接口"}),
+      field("流量重置日（每月几号）", "traffic_reset_day", {value: n?.traffic_reset_day ?? 1, type: "number", min: 1, max: 31, required: true})),
+    h("p",{class:"note"},"CPU 和其他资源在本机分别采集，默认每秒一次。监控上报单独设置，默认每 30 秒上传一个窗口。流量按所选网卡的累计计数器统计，重置日超过当月天数时取月末。"),
     fieldset("采集与任务", ...advanced(n)),
     aggregationFields(n?.aggregations),
     fieldset("国家与可见范围",field("国家或地区代码", "country", {value:n?.country_override, maxlength:2,placeholder:"自动识别，可手动填写 CN、HK 等"}),
@@ -376,7 +370,7 @@ function nodeForm(n) {
       name: form.get("name"), group_id: integer(form.get("group_id")), note: form.get("note"),
       enabled: form.has("enabled"), report_seconds: integer(form.get("report_seconds")), poll_seconds: integer(form.get("poll_seconds")),
       aggregations:aggregationValues(form), cpu_mode:form.has("stat_cpu_average")&&!form.has("stat_cpu_peak")?"average":"peak", interfaces: form.get("interfaces").split(/[,，]/).map(value => value.trim()).filter(Boolean),
-      ...advancedValues(form),sort_order:integer(form.get("sort_order")), location_ip:form.get("location_ip").trim(),country_override:form.get("country").trim().toUpperCase(),public:form.has("public"),
+      ...advancedValues(form),sort_order:integer(form.get("sort_order")), traffic_reset_day:integer(form.get("traffic_reset_day")), location_ip:form.get("location_ip").trim(),country_override:form.get("country").trim().toUpperCase(),public:form.has("public"),
     };
     const out = await api(n ? path("nodes", n.id) : path("nodes"), n ? "PUT" : "POST", p);
     await refresh();
@@ -436,7 +430,7 @@ function detail(id) {
           location.hash = "nodes";
           await refresh();
         } catch (err) { notice(err.message, true); }
-      }, "danger")], h("a", {href: "#nodes", class: "back"}, "← 节点列表")),
+      }, "danger")], h("a", {href: "#nodes", class: "back"}, icon("left"), "节点列表")),
     ...(n.latest&&!n.sample_fresh?[h("p",{class:"offline-note"},(n.online?"资源采样已过期":"节点"+(!n.enabled?"停用":"离线"))+"，下方显示最后采样及历史。")]:[]),
     h("div", {class: "detail-meta"},
       h("span", {}, "系统 ", h("strong", {}, n.host.system || "—")),
@@ -451,6 +445,7 @@ function detail(id) {
       stat("CPU 上报方式", cpuModeText(choice(n.aggregations,"cpu")), n.applied_version === n.config_version ? "策略已应用" : "等待 Agent 应用"),
       stat("内存",pair(last,"mem",percent,n.aggregations),bytes(last?.mem_total)+" 总容量"),
       stat("已建立 TCP",pair(last,"tcp_established",v=>fixed(v),n.aggregations),"最近一次上报窗口")),
+    trafficPanel(days=>api(path("nodes", n.id, "traffic")+"?days="+days),state.timezone),
     h("section", {class: "panel"}, panelHeader("资源历史", range)),
     h("div", {class: "chart-grid"}, charts.map(item => item.root)),
     processPanel(n.id,()=>api(path("nodes",n.id)),state.timezone),

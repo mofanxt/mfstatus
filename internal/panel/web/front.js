@@ -6,17 +6,18 @@ import {clearCharts,plot} from "./charts.js";
 import {resourceCards} from "./resource-cards.js";
 import {nodeNetwork,clearNodeNetwork} from "./node-network.js";
 import {qualityOverview,clearQuality} from "./quality.js";
+import {trafficOverview,trafficRow,trafficCell,trafficPanel,trafficTotal} from "./traffic.js";
 import {region,flag} from "./country.js";
 import {icon,num,pct,rate,readingPercent,readingRate,percentUnit,bytes,diskRate,duration,unit,combineProbes,trends,level,strip,resourceSeries,networkSeries} from "./monitor.js";
 
 const main=document.querySelector("#main"),modal=document.querySelector("#modal"),banner=document.querySelector("#connection");
 const ui={country:"",group:"",online:"",sort:"default",direction:"desc",view:"cards",board:"summary",live:false,collapsed:false};
-try{const prefs=JSON.parse(localStorage.getItem("mfstatus.view")||"{}");for(const [k,choices] of Object.entries({view:["cards","list"],board:["summary","carriers"],sort:["default","name","up","lat","loss","cpu","mem","disk","rx","tx"],direction:["asc","desc"],live:[true,false],collapsed:[true,false]}))if(choices.includes(prefs[k]))ui[k]=prefs[k]}catch{}
+try{const prefs=JSON.parse(localStorage.getItem("mfstatus.view")||"{}");for(const [k,choices] of Object.entries({view:["cards","list"],board:["summary","carriers"],sort:["default","name","up","lat","loss","cpu","mem","disk","rx","tx","today","month"],direction:["asc","desc"],live:[true,false],collapsed:[true,false]}))if(choices.includes(prefs[k]))ui[k]=prefs[k]}catch{}
 function remember(){try{localStorage.setItem("mfstatus.view",JSON.stringify({view:ui.view,board:ui.board,sort:ui.sort,direction:ui.direction,live:ui.live,collapsed:ui.collapsed}))}catch{}}
 let comparedSources=null;
 let data=null,land=[],stable=[],pageAbort=null,range=0,netRange=1,networkMode="nodes",activeNode="",activeTarget="",networkQuery="",netRegion="",refreshing=false,version=0,builtSignature="";
 const hardwareOpen=new Set();
-const cardTargets=new Map(),historyCache=new Map(),sorts=[["default","默认排序"],["name","名称"],["up","在线时间"],["lat","延迟"],["loss","丢包率"],["cpu","CPU 使用率"],["mem","内存使用率"],["disk","硬盘使用率"],["rx","下载速度"],["tx","上传速度"]];
+const cardTargets=new Map(),historyCache=new Map(),sorts=[["default","默认排序"],["name","名称"],["up","在线时间"],["lat","延迟"],["loss","丢包率"],["cpu","CPU 使用率"],["mem","内存使用率"],["disk","硬盘使用率"],["rx","下载速度"],["tx","上传速度"],["today","今日流量"],["month","本月流量"]];
 const current=n=>n.sample_fresh?n.latest:null;
 const stamp=n=>n?new Date(n).toLocaleTimeString("zh-CN",{timeZone:data.timezone,hour12:false}):"—";
 const link=(to,label,cls="button")=>h("a",{href:to,class:cls},label);
@@ -80,6 +81,7 @@ function card(n){
  h("div",{class:"card-io"},
  statCell(n,"down","下载","rx_bps",v=>unit(readingRate(v)),"in"),statCell(n,"up","上传","tx_bps",v=>unit(readingRate(v)),"out"),
  statCell(n,"read","硬盘读","disk_read_bps",v=>unit(diskRate(v)),"secondary"),statCell(n,"write","硬盘写","disk_write_bps",v=>unit(diskRate(v)),"secondary")),
+ trafficRow(n),
  ui.board==="carriers"?threeNetworks(n):qualityPair(n),
  h("footer",{},h("span",{title:"系统启动以来的运行时间"},icon("clock"),s?"运行":"状态",h("b",{},s?duration(s.uptime):n.online?"采样过期":nodeStatus(n))),h("span",{title:"最近上报时间"},icon("pulse"),"上报",h("b",{},stamp(n.last_seen_ms))))));
 }
@@ -113,10 +115,10 @@ function trafficSummary(online){
 }
 function home(){
  const ns=data.nodes,online=ns.filter(n=>n.online),regions=new Map();for(const n of ns)if(n.country){const c=regions.get(n.country)||[0,0];c[0]++;if(n.online)c[1]++;regions.set(n.country,c)}
- if(!ns.length){main.replaceChildren(h("div",{class:"front-overview empty-overview"},nodeSummary([]),trafficSummary([]),map()),
+ if(!ns.length){main.replaceChildren(h("div",{class:"front-overview empty-overview"},nodeSummary([]),trafficSummary([]),trafficOverview([]),map()),
  h("p",{class:"regions-empty"},icon("globe"),"暂无可展示的地区数据"),h("div",{class:"nodes-empty"},h("strong",{},"暂无节点"),h("p",{},"站长尚未添加或公开节点")));return}
  const sortValue=ui.view==="cards"?(s,key,policy)=>peakRows(s,key,policy)[0]?.[2]??null:primary;
- const metrics=n=>{const s=current(n),lat=combineProbes(probesFor(n,chooseCardTargets(n))),loss=combineProbes(probesFor(n,chooseCardTargets(n,"loss")));return {up:s?.uptime,lat:lat.latency,loss:loss.loss,cpu:sortValue(s,"cpu",n.aggregations),mem:sortValue(s,"mem",n.aggregations),disk:sortValue(s,"disk_percent",n.aggregations),rx:sortValue(s,"rx_bps",n.aggregations),tx:sortValue(s,"tx_bps",n.aggregations)}[ui.sort]};
+ const metrics=n=>{const s=current(n),lat=combineProbes(probesFor(n,chooseCardTargets(n))),loss=combineProbes(probesFor(n,chooseCardTargets(n,"loss")));return {up:s?.uptime,lat:lat.latency,loss:loss.loss,cpu:sortValue(s,"cpu",n.aggregations),mem:sortValue(s,"mem",n.aggregations),disk:sortValue(s,"disk_percent",n.aggregations),rx:sortValue(s,"rx_bps",n.aggregations),tx:sortValue(s,"tx_bps",n.aggregations),today:trafficTotal(n.traffic?.today),month:trafficTotal(n.traffic?.month)}[ui.sort]};
  let all=ns.slice();
  if(ui.sort!=="default"){
   if(ui.live||!stable.length){
@@ -138,12 +140,12 @@ function home(){
  press("卡片视图",null,"grid",()=>pref("view","cards"),ui.view==="cards"),press("列表视图",null,"list",()=>pref("view","list"),ui.view==="list"),
  chips(ui.collapsed?"展开排序":"收起排序",()=>pref("collapsed",!ui.collapsed),false,{"aria-expanded":String(!ui.collapsed)}))),
  !ui.collapsed?h("div",{class:"control-row sorters"},sorts.map(([k,label])=>chips(label+(ui.sort===k?(ui.direction==="asc"?" ↑":" ↓"):""),()=>setSort(k),ui.sort===k))):null);
- const list=()=>table(ui.board==="carriers"?["节点","分组","状态","电信延迟","联通延迟","移动延迟","运行时间"]:["节点","分组","状态","CPU","内存","硬盘","下载","上传","延迟","丢包率","运行时间"],rows.map(n=>{
+ const list=()=>table(ui.board==="carriers"?["节点","分组","状态","电信延迟","联通延迟","移动延迟","运行时间"]:["节点","分组","状态","CPU","内存","硬盘","下载","上传","今日流量","本月流量","延迟","丢包率","运行时间"],rows.map(n=>{
   const s=current(n),ts=targetsFor(n),p=combineProbes(probesFor(n,chooseCardTargets(n))),loss=combineProbes(probesFor(n,chooseCardTargets(n,"loss"))).loss;
-  const vals=ui.board==="carriers"?["电信","联通","移动"].map(op=>{const lines=ts.filter(t=>t.operator===op),q=combineProbes(probesFor(n,lines));return latencyText(q,x=>num(x,0)+" ms",lines.length?targetStatus({},lines.map(t=>probeInfo(n,t).state)).label:"暂无")}):[pair(s,"cpu",v=>readingPercent(v,2),n.aggregations),pair(s,"mem",v=>readingPercent(v,2),n.aggregations),pair(s,"disk_percent",v=>readingPercent(v,1),n.aggregations),pair(s,"rx_bps",readingRate,n.aggregations),pair(s,"tx_bps",readingRate,n.aggregations),latencyText(p,x=>num(x,0)+" ms",ts.length?targetStatus({},chooseCardTargets(n).map(t=>probeInfo(n,t).state)).label:"暂无"),pct(loss)];
+  const vals=ui.board==="carriers"?["电信","联通","移动"].map(op=>{const lines=ts.filter(t=>t.operator===op),q=combineProbes(probesFor(n,lines));return latencyText(q,x=>num(x,0)+" ms",lines.length?targetStatus({},lines.map(t=>probeInfo(n,t).state)).label:"暂无")}):[pair(s,"cpu",v=>readingPercent(v,2),n.aggregations),pair(s,"mem",v=>readingPercent(v,2),n.aggregations),pair(s,"disk_percent",v=>readingPercent(v,1),n.aggregations),pair(s,"rx_bps",readingRate,n.aggregations),pair(s,"tx_bps",readingRate,n.aggregations),trafficCell(n.traffic?.today),trafficCell(n.traffic?.month),latencyText(p,x=>num(x,0)+" ms",ts.length?targetStatus({},chooseCardTargets(n).map(t=>probeInfo(n,t).state)).label:"暂无"),pct(loss)];
   return h("tr",{},cell(link(navNode(n),[flag(n.country)," ",n.name],"card-name")),cell(n.group||"未分组"),cell([point(n)," "+nodeStatus(n),n.online&&!n.sample_fresh?" · 采样过期":null]),vals.map(v=>cell(v)),cell(duration(s?.uptime)));
  }));
- main.replaceChildren(h("div",{class:"front-overview"},nodeSummary(online),trafficSummary(online),map()),
+ main.replaceChildren(h("div",{class:"front-overview"},nodeSummary(online),trafficSummary(online),trafficOverview(ns),map()),
  h("div",{class:"region-chips"},[...regions].sort(([a,x],[b,y])=>y[0]-x[0]||a.localeCompare(b,"en")).map(([c,[total,up]])=>chips(h("span",{class:"region-label"},flag(c),region(c),h("small",{title:up+" 在线 / "+total+" 台", "data-total":total},up===total?total:up+"/"+total)),()=>{ui.country=ui.country===c?"":c;render()},ui.country===c))),
  controls,rows.length?(ui.view==="cards"?h("div",{class:"node-grid"},rows.map(card)):h("section",{class:"panel node-list"},list())):blank(ns.length?"没有符合筛选条件的节点":"当前没有公开节点。管理员登录后可查看私有监控。"));
 }
@@ -215,7 +217,8 @@ function detail(n,tab,signal){
  });
  let request=null;
  const getPrivate=()=>request||(request=history("/api/nodes/"+encodeURIComponent(n.id)+"?sample="+(n.latest?.at_ms||0),signal));
- main.replaceChildren(header,...nodeNote(n),cards.root,toolbar,h("div",{class:"resource-grid stat-charts"},boxes.map(b=>b.panel)),...(data.logged_in?[processPanel(n.id,getPrivate,data.timezone),hardwareDetails(n,signal,getPrivate)]:[]));
+ const traffic=trafficPanel(days=>history("/api/status/nodes/"+encodeURIComponent(n.id)+"/traffic?days="+days,signal),data.timezone,signal);
+ main.replaceChildren(header,...nodeNote(n),cards.root,traffic,toolbar,h("div",{class:"resource-grid stat-charts"},boxes.map(b=>b.panel)),...(data.logged_in?[processPanel(n.id,getPrivate,data.timezone),hardwareDetails(n,signal,getPrivate)]:[]));
  history(nodeHistory(n.id,range||1),signal).then(ds=>{if(signal.aborted)return;cards.update(ds);const from=ds.to_ms-600000,shown=range?ds:{...ds,from_ms:from,points:ds.points.filter(p=>p.at_ms>=from)};
    boxes.forEach(b=>drawBox(b,shown,n.id))}).catch(err=>failBoxes(boxes,err));
 }

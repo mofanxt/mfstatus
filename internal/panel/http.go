@@ -133,7 +133,7 @@ func (s *Server) routes() http.Handler {
 	m.HandleFunc("GET /assets/{file}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")
 		switch name {
-		case "app.js", "front.js", "monitor.js", "processes.js", "probe-state.js", "front.css", "login.js", "quality.js", "resource-cards.js", "resource-stats.js", "node-network.js", "theme.js", "land.json", "country.js", "charts.js", "chart-readout.js", "forms.js", "style.css", "favicon.png":
+		case "app.js", "front.js", "monitor.js", "processes.js", "probe-state.js", "front.css", "login.js", "quality.js", "resource-cards.js", "resource-stats.js", "node-network.js", "theme.js", "land.json", "country.js", "charts.js", "chart-readout.js", "forms.js", "traffic.js", "style.css", "favicon.png":
 			http.ServeFileFS(w, r, static, name)
 		default:
 			http.NotFound(w, r)
@@ -169,6 +169,7 @@ func (s *Server) routes() http.Handler {
 		"PATCH /api/nodes/settings":   s.batchSettings,
 		"POST /api/nodes/{id}/token":  s.rotateToken,
 		"GET /api/nodes/{id}/history": s.nodeHistory,
+		"GET /api/nodes/{id}/traffic": s.nodeTraffic,
 
 		"GET /api/targets":              s.listTargets,
 		"POST /api/targets":             s.saveTarget,
@@ -389,8 +390,13 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		send(w, nil, err)
 		return
 	}
+	traffic, err := s.store.trafficSummaries(r.Context(), nodes, now)
+	if err != nil {
+		send(w, nil, err)
+		return
+	}
 	groups, err := s.store.groups(r.Context())
-	send(w, map[string]any{"nodes": nodes, "groups": groups, "now_ms": now.UnixMilli(), "timezone": s.store.zone.String(),
+	send(w, map[string]any{"nodes": nodes, "groups": groups, "traffic": traffic, "now_ms": now.UnixMilli(), "timezone": s.store.zone.String(),
 		"metric_days": s.store.metricDays, "probe_days": s.store.probeDays}, err)
 }
 

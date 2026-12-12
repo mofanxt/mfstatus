@@ -170,6 +170,7 @@ func (s *store) report(ctx context.Context, id, token string, r model.Report, no
 	metricCutoff := now.AddDate(0, 0, -s.metricDays).UnixMilli()
 	probeCutoff := now.AddDate(0, 0, -s.probeDays).UnixMilli()
 	var latest *model.Sample
+	var fresh []model.Sample
 	for _, sample := range r.Samples {
 		if sample.AtMS < metricCutoff {
 			continue
@@ -178,11 +179,17 @@ func (s *store) report(ctx context.Context, id, token string, r model.Report, no
 		if err != nil {
 			return err
 		}
+		if added {
+			fresh = append(fresh, sample)
+		}
 		if added && sample.AtMS > newest {
 			disk := summarizeVolumes(sample.Volumes)
 			sample.DiskPercent, sample.RootPercent = disk.Percent, disk.RootPercent
 			latest, newest = &sample, sample.AtMS
 		}
+	}
+	if err := s.accountTraffic(ctx, tx, id, cfg.ReportSeconds, fresh); err != nil {
+		return err
 	}
 	for _, p := range r.Probes {
 		if p.AtMS < probeCutoff {

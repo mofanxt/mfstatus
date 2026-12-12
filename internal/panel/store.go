@@ -84,14 +84,16 @@ func openStore(path string, zone *time.Location, metricDays, probeDays int) (*st
 		upgrade = migrationV4 + migrationV5
 	case 4:
 		upgrade = migrationV5
-	case 5:
-	case 6:
+	case 5, 6, 7:
 	default:
 		db.Close()
 		return nil, fmt.Errorf("不能读取数据库版本 %d", version)
 	}
 	if version < 6 {
 		upgrade += migrationV6
+	}
+	if version < 7 {
+		upgrade += migrationV7
 	}
 	if upgrade != "" {
 		tx, err := db.Begin()
@@ -250,6 +252,8 @@ func (s *store) prune(ctx context.Context, now time.Time) error {
 	if _, err := s.db.ExecContext(ctx, "DELETE FROM samples WHERE at_ms < ?", now.AddDate(0, 0, -s.metricDays).UnixMilli()); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "DELETE FROM probes WHERE at_ms < ?", now.AddDate(0, 0, -s.probeDays).UnixMilli())
-	return err
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM probes WHERE at_ms < ?", now.AddDate(0, 0, -s.probeDays).UnixMilli()); err != nil {
+		return err
+	}
+	return s.pruneTraffic(ctx, now)
 }

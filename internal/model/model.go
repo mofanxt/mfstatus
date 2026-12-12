@@ -34,6 +34,8 @@ type NodeSettings struct {
 	TaskBatch            int                    `json:"task_batch"`
 	ProbeConcurrency     int                    `json:"probe_concurrency"`
 	SortOrder            int                    `json:"sort_order"`
+	// 每月流量的重置日，1–31，超出当月天数时取最后一天。0 视为每月 1 日。
+	TrafficResetDay int `json:"traffic_reset_day"`
 }
 
 type Node struct {

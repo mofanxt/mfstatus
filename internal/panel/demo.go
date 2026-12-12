@@ -124,6 +124,30 @@ func (s *store) seedDemo(ctx context.Context, now time.Time) error {
 		}
 
 	}
+	// 演示最近 400 天的每日流量，周末偏高并带一次突发。
+	today := now.In(s.zone)
+	for j, node := range ids {
+		for d := 0; d < 400; d++ {
+			day := time.Date(today.Year(), today.Month(), today.Day()-d, 0, 0, 0, 0, s.zone)
+			scale := 1.0
+			if d == 0 {
+				scale = float64(today.Hour()*60+today.Minute()+1) / 1440
+			}
+			if wd := day.Weekday(); wd == time.Saturday || wd == time.Sunday {
+				scale *= 1.45
+			}
+			burst := 1 + 2.5*math.Exp(-math.Pow(float64(d-9-j)/1.6, 2))
+			gib := (3.2 + float64(j)*1.7 + 1.4*math.Sin(float64(d)*0.37+float64(j))) * scale * burst
+			if examples[j].stale && d == 0 {
+				continue
+			}
+			rx := int64(gib * float64(1<<30))
+			up := int64(float64(rx) * (0.18 + 0.05*float64(j%3)))
+			if _, err := tx.ExecContext(ctx, "INSERT INTO traffic_daily(node_id,day,rx,tx) VALUES(?,?,?,?)", node, day.Format(dayLayout), rx, up); err != nil {
+				return err
+			}
+		}
+	}
 	for i, target := range targets {
 		for j, node := range ids[:6] {
 			for step := 105; step >= 0; step-- {

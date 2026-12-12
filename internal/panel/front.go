@@ -23,6 +23,13 @@ func (s *Server) frontRoutes(m *http.ServeMux) {
 		}
 		s.nodeHistory(w, r)
 	})
+	m.HandleFunc("GET /api/status/nodes/{id}/traffic", func(w http.ResponseWriter, r *http.Request) {
+		if !s.canView(r, r.PathValue("id")) {
+			send(w, nil, errMissing)
+			return
+		}
+		s.nodeTraffic(w, r)
+	})
 	m.HandleFunc("GET /api/status/targets/{id}/history", func(w http.ResponseWriter, r *http.Request) {
 		node := r.URL.Query().Get("node")
 		if !s.canView(r, node) {
@@ -68,6 +75,11 @@ func (s *Server) frontOverview(w http.ResponseWriter, r *http.Request) {
 	for _, g := range groups {
 		names[g.ID] = g.Name
 	}
+	traffic, err := s.store.trafficSummaries(ctx, rows, now)
+	if err != nil {
+		send(w, nil, err)
+		return
+	}
 	set := map[string]bool{}
 	nodes := []any{}
 	for _, n := range rows {
@@ -96,7 +108,7 @@ func (s *Server) frontOverview(w http.ResponseWriter, r *http.Request) {
 			v.TxBytes = 0
 			latest = &v
 		}
-		nodes = append(nodes, map[string]any{"id": n.ID, "name": n.Name, "group": group, "online": n.Online, "enabled": n.Enabled, "sample_fresh": n.SampleFresh, "country": country, "latest": latest, "disk": disk.Percent, "storage": disk, "platform": platformLabel(n.Host.System), "arch": n.Host.Arch, "cores": n.Host.Cores, "report_family": n.Host.ReportFamily, "last_seen_ms": n.LastSeenMS, "cpu_mode": n.CPUMode, "aggregations": n.Aggregations})
+		nodes = append(nodes, map[string]any{"id": n.ID, "name": n.Name, "group": group, "online": n.Online, "enabled": n.Enabled, "sample_fresh": n.SampleFresh, "country": country, "latest": latest, "disk": disk.Percent, "storage": disk, "platform": platformLabel(n.Host.System), "arch": n.Host.Arch, "cores": n.Host.Cores, "report_family": n.Host.ReportFamily, "last_seen_ms": n.LastSeenMS, "cpu_mode": n.CPUMode, "aggregations": n.Aggregations, "traffic": traffic[n.ID]})
 	}
 	targets, probes, err := s.frontNetwork(ctx, set)
 	if err != nil {
