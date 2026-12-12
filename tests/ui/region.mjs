@@ -42,6 +42,19 @@ try {
     assert.equal(requests.filter(r => new URL(r.url()).pathname==="/api/region").length,2);
     assert(requests.every(r => new URL(r.url()).origin===base && r.method()==="GET"));
     console.log({locale,width,country:await text("#country"),theme:await page.locator("html").getAttribute("data-theme")});
+    // 在本机模拟边缘节点的响应，确认只显示地区码且无结果时不会误报。
+    if (new URL(base).hostname === "127.0.0.1") {
+      await page.route("**/api/region", route=>route.fulfill({json:{country:"",language:locale},headers:{"cf-ray":"sample"}}));
+      await page.route("**/cdn-cgi/trace", route=>route.fulfill({contentType:"text/plain",body:"ip=192.0.2.1\nloc=TW\n"}));
+      await page.reload();
+      await page.locator("#progress",{hasText:"检测完成"}).waitFor();
+      assert((await text("#country")).includes("TW"));
+      assert(!(await text("body")).includes("192.0.2.1"));
+      await page.route("**/cdn-cgi/trace", route=>route.abort());
+      await page.reload();
+      await page.locator("#progress",{hasText:"检测完成"}).waitFor();
+      assert.equal(await text("#country"),"未知地区");
+    }
     await page.route("**/api/region", route=>route.abort());
     await page.reload();
     await page.locator("#progress",{hasText:"无法读取"}).waitFor();

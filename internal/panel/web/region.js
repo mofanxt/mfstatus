@@ -55,6 +55,16 @@ async function localChecks() {
   row("formats", "本站定位权限", {prompt:"需询问", granted:"已允许", denied:"已阻止"}[state]);
 }
 
+// 反向代理可能只传递边缘节点地址。仅在本站经 Cloudflare 且本地库无结果时补查。
+async function edgeRegion(signal) {
+  try {
+    const response = await fetch("/cdn-cgi/trace", {signal, credentials:"omit", cache:"no-store", redirect:"error"});
+    if (!response.ok || !response.headers.get("content-type")?.startsWith("text/plain")) return;
+    const code = (await response.text()).match(/^loc=([A-Z]{2})$/m)?.[1];
+    if (code && code !== "XX" && code !== "ZZ") return code;
+  } catch { /* 边缘查询不可用时保留本机与请求头读数。 */ }
+}
+
 async function requestChecks() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
@@ -62,7 +72,11 @@ async function requestChecks() {
     const response = await fetch("/api/region", {cache:"no-store", credentials:"omit", signal:controller.signal});
     if (!response.ok) throw Error();
     const data = await response.json();
-    const code = data.country;
+    let code = data.country;
+    if (!code && response.headers.has("cf-ray")) {
+      code = await edgeRegion(controller.signal);
+      if (code) byID("source").textContent = "由本站 Cloudflare 边缘节点估算";
+    }
     const name = optional(() => new Intl.DisplayNames("zh-CN", {type:"region"}).of(code));
     byID("country").textContent = code ? (name ? name + " · " + code : code) : "未知地区";
     row("headers", "复测请求 · Accept-Language", data.language);
