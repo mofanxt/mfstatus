@@ -194,3 +194,9 @@ body{background:var(--background);color:var(--text)}
 .traffic-cycles td:first-child{white-space:nowrap}
 .traffic-summary .traffic-box{align-items:center;text-align:center}.traffic-summary .traffic-split{flex-wrap:nowrap;justify-content:center;font-size:10px;gap:6px}
 @media(max-width:570px){.front .monitor-summary{height:auto}.front .monitor-summary .summary-items{min-height:72px}}
+
+/* 节点详情优先为选择器留出空间，窄屏保留首页的地区检测入口。 */
+.front-bar.node-bar nav .region-link{display:none}
+@media(max-width:590px){.front-bar .brand-name{display:none}}
+@media(max-width:430px){.front-bar nav a .ui-icon{display:none}}
+@media(max-width:380px){.front-bar nav .theme-picker summary .ui-icon:first-child{display:block}}

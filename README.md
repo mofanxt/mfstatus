@@ -14,6 +14,12 @@
 
 登录页使用标准用户名和密码表单。点击密码框可使用浏览器已保存的登录信息，保存提示和账号列表均由浏览器管理。「30 天内保持登录」默认关闭。勾选后，即使关闭浏览器或重启管控，仍可沿用该会话，最长 30 天。普通登录使用会话 Cookie，服务端最长允许 24 小时。点退出会立即撤销当前会话。
 
+## 浏览器地区检测
+
+前台「地区检测」或 `/region` 无需登录。访客可以比较网络出口、浏览器语言、时区、日期数字格式、请求头和旗帜 Emoji。首个请求与后续请求的语言可能不同。部分浏览器不会提供平台版本或机型，缺失时显示「未提供」。
+
+出口地区复用面板的可信代理配置和本地 MMDB 库，缺少有效记录时显示「未知地区」。`GET /api/region` 仅返回当前请求的地区代码、语言和三项平台提示，不返回原始 IP、凭据或监控数据。页面不申请坐标定位，不上传本机格式或像素结果。检测结果不能确定设备销售地或实际所在地。
+
 ## 部署
 
 在项目根目录构建面板和供安装脚本下载的 Agent。
@@ -100,6 +106,7 @@ MFSTATUS_ADMIN_PASSWORD='local-demo-only-password' go run ./cmd/mfstatus -dev-ht
 ```sh
 (cd tests/ui && npm ci && npx playwright install chromium)
 node tests/ui/chart-fixture.mjs
+MFSTATUS_URL=https://panel.example.org node tests/ui/region.mjs
 MFSTATUS_URL=https://panel.example.org MFSTATUS_PASSWORD_FILE=/path/to/admin-password node tests/ui/smoke.mjs
 MFSTATUS_URL=https://panel.example.org MFSTATUS_PASSWORD_FILE=/path/to/admin-password node tests/ui/page-comparison.mjs
 MFSTATUS_URL=https://panel.example.org MFSTATUS_PASSWORD_FILE=/path/to/admin-password node tests/ui/chart-interactions.mjs

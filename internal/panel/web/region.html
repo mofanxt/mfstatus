@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>浏览器地区检测 · mfstatus</title>
+<link rel="icon" href="/assets/favicon.png">
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="stylesheet" href="/assets/front.css">
+<link rel="stylesheet" href="/assets/region.css">
+<script type="module" src="/assets/theme.js"></script>
+<script type="module" src="/assets/region.js"></script>
+</head>
+<body class="front">
+<header class="front-bar"><div>
+  <a href="/" aria-label="mfstatus 首页" class="wordmark"><span class="logo">m</span><span class="brand-name">mfstatus</span></a>
+  <nav aria-label="前台导航">
+    <a href="/" data-icon="home">首页</a><a href="/#network" data-icon="pulse">网络质量</a>
+    <a href="/region" data-icon="globe" aria-current="page">地区检测</a><span data-theme-picker></span>
+  </nav>
+</div></header>
+<main class="front-main region-page">
+  <div class="region-title">
+    <div><h1>浏览器地区检测</h1><p id="progress" role="status">正在读取本次访问的信息…</p></div>
+    <button id="retest" data-icon="refresh" type="button">重新检测</button>
+  </div>
+  <noscript>请启用 JavaScript 以检测浏览器设置。</noscript>
+  <section class="region-overview" aria-label="地区概览">
+    <div><h2 data-icon="globe">网络出口</h2><strong id="country">…</strong><p>按本站收到的 IP 估算</p></div>
+    <div><h2 data-icon="screen">浏览器首选语言</h2><strong id="language">—</strong><p id="language-name">navigator.language</p></div>
+    <div><h2 data-icon="clock">本地时区</h2><strong id="zone">—</strong><p id="offset">UTC 偏移</p></div>
+  </section>
+  <div class="region-details">
+    <section><h2 data-icon="layers">语言与格式</h2><dl id="formats"></dl></section>
+    <section><h2 data-icon="net">本站收到的请求头</h2>
+      <dl><div><dt>首次请求 · Accept-Language</dt><dd id="initial">{{if .}}{{.}}{{else}}未提供{{end}}</dd></div></dl>
+      <dl id="headers"></dl>
+      <p class="note">浏览器可能省略部分客户端提示。语言偏好、时区和网络出口可以不同。</p>
+    </section>
+  </div>
+  <section class="region-emoji">
+    <h2 data-icon="eye">旗帜显示对照</h2>
+    <p class="note">对比本机 Emoji 和标准图标。若本机显示叉号或字母，说明当前环境未正常绘制旗帜。</p>
+    <table><thead><tr><th>地区</th><th>本机 Emoji</th><th>标准图标</th><th>Canvas 像素</th></tr></thead><tbody id="flags"></tbody></table>
+  </section>
+  <p class="region-privacy" data-icon="shield">不申请定位权限。格式和像素检测在本机完成，结果不会上传。出口地区由本站查询本地 IP 库。</p>
+</main>
+<footer class="credits">mfstatus <span>·</span> <a href="https://db-ip.com" rel="noreferrer">IP Geolocation by DB-IP</a></footer>
+</body></html>

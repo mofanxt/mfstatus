@@ -71,7 +71,7 @@ export function showDialog(title, content, submit = null, submitLabel = "保存"
   if (!modal.open) modal.showModal();
 }
 
-modal.addEventListener("close", () => {
+modal?.addEventListener("close", () => {
   if (!modal.open) modal.replaceChildren();
 });
 
